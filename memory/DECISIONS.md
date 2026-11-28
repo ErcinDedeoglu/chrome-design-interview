@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Own the team review workflow
+
+- **Scope** Local mock CX pilot and preview artifacts. Checkout evidence is in the [daily record](daily/2026-11-28.md).
+- **Choice** Share the extension's browser capture interface with a review-only web widget. Use a private feedback store and versioned harness requests. Package a separate preview artifact from built HTML.
+- **Reason** An owned API lets the team control how a design note reaches the harness. A separate artifact gives the release check a clear boundary.
+- **Authority** The user approved building an independent pilot. Their direction is in [steers](STEERS.md).
+
 ## 2026-11-28 — Demo access and locator validation
 
 - **Scope** Chrome extension. Checkout evidence is in the [daily log](daily/2026-11-28.md).

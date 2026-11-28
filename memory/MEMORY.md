@@ -14,8 +14,8 @@ Index only. Keep ≤200 lines / 25 KB. Details live in linked files. Memory is a
 ## Project
 
 - Name: chrome-design-interview
-- Stack: n/a
-- Constraints: n/a
+- Stack: Manifest V3 extension and a Node/SQLite team review pilot.
+- Constraints: The team widget ships in a separate review artifact. See [pilot guide](../review/README.md).
 
 ## Lessons
 

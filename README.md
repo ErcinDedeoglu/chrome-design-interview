@@ -14,3 +14,9 @@ Open `chrome://extensions`, turn on **Developer mode**, select **Load unpacked**
 4. In the toolbar popup, select **Export JSON** to download the comments or **Copy Text** to copy them as plain text.
 
 Chrome stores comments locally by origin and pathname. The JSON includes the capture-time element metadata and the current CSS selector and XPath in the page document. Validate those locators against the included element context before applying feedback. Empty locators mean the target needs review. The comment and its original metadata stay in the export.
+
+## Team review pilot
+
+The team pilot runs a mock CX preview and shared inbox in the browser. Designers
+sign in, pin comments to the preview, and return to the same notes on another
+device. Reviewers can put notes on our harness queue. See [the pilot guide](review/README.md).

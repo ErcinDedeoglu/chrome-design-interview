@@ -1,5 +1,36 @@
 /* UX Feedback Extension — Content Script Styles */
 
+#uxfb-web-launch {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 99990;
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border: 1px solid #185abc;
+  border-radius: 8px;
+  background: #185abc;
+  color: #fff;
+  box-shadow: 0 4px 12px rgb(20 50 90 / 20%);
+  font: 600 14px/1.4 system-ui, sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+#uxfb-web-launch:hover { background: #174ea6; }
+#uxfb-web-launch:focus-visible { outline: 2px solid #4285f4; outline-offset: 3px; }
+#uxfb-web-launch:disabled { cursor: wait; opacity: .75; }
+#uxfb-web-launch[hidden] { display: none; }
+
+#uxfb-review-inbox {
+  display: inline-block;
+  margin-top: 8px;
+  color: #185abc;
+}
+
 #uxfb-sidebar {
   position: fixed;
   top: 0;

@@ -1,14 +1,20 @@
 /**
- * UX Feedback Extension — Content Script
- * Injected into demo pages. Handles toggle mode, click interception,
- * element metadata capture, badge rendering, sidebar panel, JSON export,
- * and chrome.storage.local persistence.
+ * Shared feedback interface for the Chrome extension and the review widget.
+ * The web widget supplies an authenticated transport and a limited anchor.
  */
 (function () {
   'use strict';
 
+  const review = document.currentScript?.id === 'uxfb-review-runtime'
+    ? globalThis.uxfbReview
+    : null;
+  // Loopback pages can load the extension and the web widget in separate
+  // worlds. Give the explicitly instrumented preview one set of controls.
+  if (!review && document.querySelector('script[src="/__review/widget.js"][data-project]')) return;
+  if (!review && (typeof chrome === 'undefined' || !chrome.storage?.local)) return;
   if (globalThis.uxfbInitialized) return;
   globalThis.uxfbInitialized = true;
+  if (review) delete globalThis.uxfbReview;
 
   const STORAGE_KEY = 'ux_feedback_comments';
   let mode = false;
@@ -41,17 +47,17 @@
     return querySelectorSafe(selector) === el ? selector : null;
   }
 
-  function getCssSelector(el) {
+  function getCssSelector(el, structural = false) {
     const path = [];
     let current = el;
     while (current) {
-      const idSelector = uniqueIdSelector(current);
+      const idSelector = !structural && uniqueIdSelector(current);
       if (idSelector) {
         path.unshift(idSelector);
         break;
       }
       let segment = CSS.escape(current.localName || current.tagName.toLowerCase());
-      if (current !== document.body && current !== document.documentElement &&
+      if (!structural && current !== document.body && current !== document.documentElement &&
           current.classList.length) {
         // body and html carry state classes (vector-below-page-title, and the
         // like) that appear and disappear as the page scrolls. Baking them into
@@ -214,6 +220,14 @@
   // ── Metadata Capture ───────────────────────────────────────────────
 
   function captureElementMetadata(el) {
+    if (review) {
+      return review.capture(el, {
+        id: globalThis.crypto?.randomUUID?.() || generateId(),
+        selector: getCssSelector(el, true),
+        xpath: getXPath(el),
+        tagName: el.tagName.toLowerCase(),
+      });
+    }
     return {
       id: generateId(),
       selector: getCssSelector(el),
@@ -240,6 +254,7 @@
    * visits, and their selectors would not resolve there.
    */
   function pageStorageKey() {
+    if (review) return window.location.pathname;
     return STORAGE_KEY + ':' + window.location.origin + window.location.pathname;
   }
 
@@ -255,9 +270,28 @@
     updateSidebar();
   }
 
+  function showReviewError(error) {
+    if (error.signInRequired) {
+      closeExisting();
+      updateStoredComments([]);
+    }
+    showNotice(error.message);
+  }
+
   function loadComments() {
     const key = pageStorageKey();
     loadedPageKey = key;
+    if (review) {
+      const revision = ++storageRevision;
+      review.load(key).then((stored) => {
+        if (revision === storageRevision && key === pageStorageKey()) {
+          updateStoredComments(stored);
+        }
+      }, (error) => {
+        if (revision === storageRevision && key === pageStorageKey()) showReviewError(error);
+      });
+      return;
+    }
     const revision = storageRevision;
     chrome.storage.local.get([key], (data) => {
       if (chrome.runtime.lastError) {
@@ -283,6 +317,20 @@
   }
 
   function mutateComments(operation, callback) {
+    if (review) {
+      const key = pageStorageKey();
+      review.mutate(key, operation).then((stored) => {
+        if (key === pageStorageKey()) {
+          storageRevision++;
+          updateStoredComments(stored);
+        }
+        callback?.({ success: true });
+      }, (error) => {
+        if (key === pageStorageKey()) showReviewError(error);
+        callback?.({ success: false });
+      });
+      return;
+    }
     chrome.runtime.sendMessage({ type: 'MUTATE_COMMENTS', operation }, (response) => {
       const error = chrome.runtime.lastError?.message || response?.error;
       if (!response?.success || error) {
@@ -394,6 +442,10 @@
       const captured = capturedTargets.get(meta.id).deref();
       return captured?.isConnected ? captured : null;
     }
+    if (review) {
+      const candidate = review.resolve(comment, querySelectorSafe);
+      return candidate && !isUi(candidate) ? candidate : null;
+    }
 
     const attrs = Object.entries(meta.attributes || {}).filter(([name]) =>
       /^(id|name|type|role|aria-label|title|href|src|for|alt|data-[\w-]+)$/.test(name));
@@ -462,6 +514,14 @@
       <div id="uxfb-sidebar-comments"></div>
     `;
     appendUi(sidebarEl);
+    if (review) {
+      const inbox = document.createElement('a');
+      inbox.id = 'uxfb-review-inbox';
+      inbox.href = review.inbox;
+      inbox.referrerPolicy = 'no-referrer';
+      inbox.textContent = 'Feedback inbox';
+      sidebarEl.querySelector('#uxfb-capture-bar').appendChild(inbox);
+    }
 
     // The capture toggle is the only in-panel way to start commenting. Without
     // it the toolbar icon was the sole entry point, which nobody discovers.
@@ -488,6 +548,10 @@
     sidebarEl.querySelector('#uxfb-close-sidebar').addEventListener('click', () => {
       setMode(false);
       sidebarEl.style.display = 'none';
+      if (review) {
+        review.launcher.hidden = false;
+        review.launcher.focus();
+      }
       repositionBadges();
     });
   }
@@ -515,7 +579,7 @@
         g = {
           el: el,
           comments: [],
-          text: (c.metadata.text || '').replace(/\s+/g, ' ').trim(),
+          text: ((review && el ? pageText(el, 64) : c.metadata.text) || '').replace(/\s+/g, ' ').trim(),
           tagName: c.metadata.tagName,
           selector: c.metadata.selector,
         };
@@ -530,14 +594,19 @@
     return comment.done === true;
   }
 
+  function canChange(comment) {
+    return !review || comment.author?.id === review.user.id;
+  }
+
   function toggleCommentDone(commentId) {
     const c = comments.find((x) => x.id === commentId);
-    if (!c) return;
+    if (!c || !canChange(c)) return;
     mutateComments({ kind: 'setDone', ids: [c.id], done: !isDone(c), at: new Date().toISOString() });
   }
 
-  function setGroupDone(group, done) {
-    const ids = group.comments.map((comment) => comment.id);
+  function setGroupDone(changeable, done) {
+    const ids = changeable.map((comment) => comment.id);
+    if (!ids.length) return;
     mutateComments({ kind: 'setDone', ids, done, at: new Date().toISOString() });
   }
 
@@ -574,7 +643,7 @@
     if (nextBtn) nextBtn.disabled = all.length === 0;
     if (doneBtn) {
       const active = comments.find((c) => c.id === activeCommentId);
-      doneBtn.disabled = !active;
+      doneBtn.disabled = !active || !canChange(active);
       doneBtn.textContent = active && isDone(active) ? 'Not done' : 'Done';
     }
 
@@ -608,6 +677,8 @@
       const gDone = group.comments.filter(isDone).length;
       const gTotal = group.comments.length;
       const allDone = gDone === gTotal;
+      const changeable = group.comments.filter(canChange);
+      const allChangeableDone = changeable.length > 0 && changeable.every(isDone);
 
       const card = document.createElement('div');
       card.className = 'uxfb-group' + (allDone ? ' uxfb-group-done' : '');
@@ -618,9 +689,11 @@
       // user input and must never be parsed as markup.
       const gDoneBtn = document.createElement('button');
       gDoneBtn.className = 'uxfb-group-check';
-      gDoneBtn.title = 'Mark all ' + (allDone ? 'not done' : 'done');
-      gDoneBtn.setAttribute('aria-pressed', String(allDone));
-      gDoneBtn.textContent = allDone ? '\u2713' : '';
+      gDoneBtn.disabled = !changeable.length;
+      gDoneBtn.title = 'Mark ' + (review ? 'your comments ' : 'all ') +
+        (allChangeableDone ? 'not done' : 'done');
+      gDoneBtn.setAttribute('aria-pressed', String(allChangeableDone));
+      gDoneBtn.textContent = allChangeableDone ? '\u2713' : '';
       head.appendChild(gDoneBtn);
 
       const titleEl = document.createElement('span');
@@ -652,6 +725,7 @@
         row.dataset.uxfbId = comment.id;
         const rowDone = document.createElement('button');
         rowDone.className = 'uxfb-check';
+        rowDone.disabled = !canChange(comment);
         rowDone.title = 'Mark ' + (isDone(comment) ? 'not done' : 'done');
         rowDone.setAttribute('aria-pressed', String(isDone(comment)));
         row.appendChild(rowDone);
@@ -665,17 +739,22 @@
         textEl.className = 'uxfb-row-text';
         textEl.textContent = comment.text;
         row.appendChild(textEl);
+        if (review && comment.author?.name) {
+          textEl.title = comment.author.name;
+        }
 
         const editBtn = document.createElement('button');
         editBtn.className = 'uxfb-row-edit';
         editBtn.title = 'Edit';
         editBtn.textContent = '\u270e';
+        editBtn.hidden = !canChange(comment);
         row.appendChild(editBtn);
 
         const delBtn = document.createElement('button');
         delBtn.className = 'uxfb-row-delete';
         delBtn.title = 'Delete';
         delBtn.textContent = '\u2715';
+        delBtn.hidden = !canChange(comment);
         row.appendChild(delBtn);
         rowDone.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -701,7 +780,7 @@
       card.appendChild(body);
       gDoneBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        setGroupDone(group, !allDone);
+        setGroupDone(changeable, !allChangeableDone);
       });
       jumpBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -801,9 +880,11 @@
 
     save.disabled = true;
     textarea.readOnly = true;
+    if (review) save.textContent = 'Saving…';
     mutateComments(operation, ({ success }) => {
       save.disabled = false;
       textarea.readOnly = false;
+      if (review) save.textContent = 'Save';
       if (!success) return;
       if (editorEl === editor) closeEditor();
       openCommentId = id;
@@ -815,6 +896,7 @@
 
   /** Re-open the editor on an existing comment so its text can be corrected. */
   function startEditingComment(comment, event) {
+    if (!canChange(comment)) return;
     const el = resolveElement(comment);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     const point = anchorPoint(event, el);
@@ -822,6 +904,7 @@
   }
 
   function removeComment(comment) {
+    if (!canChange(comment)) return;
     if (!window.confirm('Delete comment #' + comment.number + '?\n\n"' +
       comment.text + '"')) {
       return;
@@ -978,8 +1061,7 @@
     }
     const t = e.target;
     // Never highlight our own UI, or the designer cannot hover past it.
-    if (t && t.closest && t.closest(
-      '#uxfb-sidebar, #uxfb-editor, #uxfb-badge-layer, #uxfb-hover-layer, #uxfb-existing')) {
+    if (t && isUi(t)) {
       // Travelling into the popover must NOT dismiss it: cancel any pending
       // swap and leave the current popover alone.
       clearTimeout(hoverPreviewTimer);
@@ -1031,6 +1113,7 @@
   // ── Click Interception ─────────────────────────────────────────────
 
   function onPageClick(e) {
+    if (review && loadedPageKey !== pageStorageKey()) onPageAddressChanged();
     // A numbered badge is the visible handle for an element's comments, so
     // clicking it must show them. Falling through to the "our own UI" early
     // return here made the badges look broken.
@@ -1136,6 +1219,7 @@
 
       const check = document.createElement('button');
       check.className = 'uxfb-check';
+      check.disabled = !canChange(c);
       check.title = isDone(c) ? 'Mark not done' : 'Mark done';
       check.setAttribute('aria-pressed', String(isDone(c)));
       check.addEventListener('click', (ev) => {
@@ -1153,6 +1237,7 @@
       edit.className = 'uxfb-existing-edit';
       edit.title = 'Edit';
       edit.textContent = '\u270e';
+      edit.hidden = !canChange(c);
       edit.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeExisting();
@@ -1164,6 +1249,7 @@
       del.className = 'uxfb-existing-delete';
       del.title = 'Delete';
       del.textContent = '\u2715';
+      del.hidden = !canChange(c);
       del.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeExisting();
@@ -1241,12 +1327,12 @@
       closeExisting();
       clearTimeout(hoverPreviewTimer);
     }
-    // Let the popup and background know the real state; content.js is the only
-    // place the mode lives, so every entry point must be told from here.
-    chrome.runtime.sendMessage(
-      { type: 'MODE_STATE', mode: mode },
-      function () { void chrome.runtime.lastError; }
-    );
+    if (!review) {
+      chrome.runtime.sendMessage(
+        { type: 'MODE_STATE', mode: mode },
+        function () { void chrome.runtime.lastError; }
+      );
+    }
     updateCaptureControls();
   }
 
@@ -1267,6 +1353,7 @@
     // Entering capture is also how a hidden panel comes back.
     if (mode && sidebarEl) {
       sidebarEl.style.display = 'flex';
+      if (review) review.launcher.hidden = true;
       repositionBadges();
     }
   }
@@ -1421,7 +1508,7 @@
 
     if (isTypingTarget(e.target)) return;
 
-    if (e.altKey && (e.key === 'c' || e.key === 'C')) {
+    if (!review && e.altKey && (e.key === 'c' || e.key === 'C')) {
       e.preventDefault();
       toggleMode();
       return;
@@ -1486,9 +1573,24 @@
     // having to toggle anything first. Restored comments and their badges are
     // rendered into it as soon as storage resolves.
     injectSidebar();
-    chrome.storage.onChanged.addListener(onCommentsChanged);
+    if (review) {
+      sidebarEl.style.display = 'none';
+      uiRoots.add(review.launcher);
+      review.launcher.addEventListener('click', () => {
+        setMode(true);
+        loadComments();
+      });
+      review.launcher.disabled = false;
+      window.addEventListener('popstate', onPageAddressChanged);
+      window.addEventListener('focus', () => {
+        if (loadedPageKey !== pageStorageKey()) onPageAddressChanged();
+        else loadComments();
+      });
+    } else {
+      chrome.storage.onChanged.addListener(onCommentsChanged);
+      chrome.runtime.onMessage.addListener(handleMessage);
+    }
     loadComments();
-    chrome.runtime.onMessage.addListener(handleMessage);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('mousedown', onDocumentMouseDown, true);
     document.addEventListener('click', onPageClick, true);

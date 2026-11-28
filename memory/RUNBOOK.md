@@ -10,6 +10,7 @@ evidence. Commands not executed and observed stay `UNVERIFIED`.
 | Task | Procedure or canonical pointer | Status | Evidence |
 |------|--------------------------------|--------|----------|
 | Run the extension tests | From the repository root, follow [the test entrypoint and prerequisites](../chrome-extension/tests/TESTING.md). The full run loads the unpacked extension in Chrome for Testing. | verified 2026-11-28 | [Daily evidence](daily/2026-11-28.md) |
+| Run the team review pilot | Follow [the pilot guide](../review/README.md) from the repository root. The cross-engine test exercises the inbox, server storage, and harness handoff. | verified 2026-11-28 | [Daily evidence](daily/2026-11-28.md) |
 
 ## Recovery
 

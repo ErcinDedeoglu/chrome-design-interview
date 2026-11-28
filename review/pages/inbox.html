@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feedback inbox · CX preview</title>
+  <link rel="stylesheet" href="/__review/review.css">
+  <script src="/__review/inbox.js" defer></script>
+</head>
+<body class="review-page inbox-page">
+  <header class="site-header">
+    <div class="frame site-header-inner">
+      <a class="brand" href="/cx" aria-label="CX preview home">
+        <span class="brand-mark" aria-hidden="true">CX</span>
+        <span>CX preview</span>
+      </a>
+      <nav class="site-nav" aria-label="Review navigation">
+        <a href="/cx">Open preview</a>
+        <button class="quiet-action" id="sign-out" type="button" hidden>Sign out</button>
+      </nav>
+    </div>
+  </header>
+  <main class="frame main-frame">
+    <div class="page-heading">
+      <h1>Feedback inbox</h1>
+      <div class="inbox-actions" id="inbox-actions" hidden>
+        <span class="muted" id="signed-in-user"></span>
+        <button class="action action-soft" id="refresh-feedback" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <p id="inbox-status" class="status" role="status">Checking your session…</p>
+    <p id="inbox-error" class="error" role="alert" hidden></p>
+
+    <section class="surface sign-in-card" id="sign-in-card" aria-labelledby="sign-in-heading" hidden>
+      <h2 id="sign-in-heading">Sign in to review</h2>
+      <p class="muted">Enter the invitation code from your review link.</p>
+      <form id="sign-in-form">
+        <label for="invite-token">Invitation code</label>
+        <input type="password" id="invite-token" name="token" required autocomplete="off" spellcheck="false">
+        <button class="action action-primary" type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section id="feedback" aria-label="Feedback" hidden>
+      <div id="feedback-empty" class="surface empty-feedback" hidden>
+        <h2>No feedback yet</h2>
+        <p class="muted">Leave a note on the CX preview to start the review.</p>
+        <a href="/cx" class="action action-soft">Open preview</a>
+      </div>
+      <ul class="feedback-list" id="feedback-list" aria-label="Review notes"></ul>
+    </section>
+  </main>
+</body>
+</html>

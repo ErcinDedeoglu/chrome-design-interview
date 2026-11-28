@@ -12,6 +12,11 @@ Promoting a steer into a standing AGENTS rule still requires approval.
   Evidence: <conversation or user-approved record>
 -->
 
+- Rule: Own the team review tool and the contract with our harness.
+  Why: user, 2026-11-28: "We need to build our own. We should not follow someone else."
+  Applies: Team widget, shared feedback, inbox, and harness handoff.
+  Evidence: [daily/2026-11-28.md](daily/2026-11-28.md).
+
 - Rule: Provide visible sidebar buttons for navigating comments and marking them done.
   Why: user, 2026-10-21: "instead these shortcuts, i need buttons."
   Applies: chrome-extension sidebar comment navigation.

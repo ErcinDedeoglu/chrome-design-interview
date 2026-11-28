@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accounts overview · CX preview</title>
+  <link rel="stylesheet" href="/__review/review.css">
+</head>
+<body class="review-page cx-page">
+  <header class="site-header">
+    <div class="frame site-header-inner">
+      <a class="brand" href="/cx" aria-label="CX preview home">
+        <span class="brand-mark" aria-hidden="true">CX</span>
+        <span>CX preview</span>
+      </a>
+      <nav class="site-nav" aria-label="Preview navigation">
+        <a href="/cx#overview" aria-current="page">Overview</a>
+        <a href="/cx#activity">Activity</a>
+        <a href="/__review/inbox">Feedback inbox</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame main-frame" id="overview">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">Personal banking</p>
+        <h1 id="accounts-heading" data-review-id="accounts-heading">Accounts overview</h1>
+      </div>
+      <p class="data-label">Synthetic data</p>
+    </div>
+
+    <div class="account-grid" aria-label="Account overview">
+      <section class="account-total" aria-labelledby="balance-label" data-review-id="balance-card">
+        <div>
+          <h2 id="balance-label">Available balance</h2>
+          <p class="large-balance" id="available-balance" data-review-id="available-balance">$10,600.00</p>
+          <p class="balance-caption">Across your checking and savings accounts</p>
+        </div>
+        <a class="action action-on-dark" id="transfer-action" data-review-id="transfer-action" href="#transfer-panel">Transfer money</a>
+      </section>
+
+      <section class="surface accounts" aria-labelledby="accounts-label">
+        <h2 id="accounts-label">Your accounts</h2>
+        <dl class="account-list" data-review-id="account-list">
+          <div><dt>Checking <span>•• 4821</span></dt><dd>$8,420.00</dd></div>
+          <div><dt>Savings <span>•• 6108</span></dt><dd>$2,180.00</dd></div>
+        </dl>
+      </section>
+    </div>
+
+    <section id="transfer-panel" class="surface transfer-panel" aria-labelledby="transfer-heading">
+      <div class="section-head">
+        <h2 id="transfer-heading" data-review-id="transfer-heading">Transfer preview</h2>
+        <a href="#overview">Close transfer</a>
+      </div>
+      <div class="transfer-fields">
+        <label>From account <select id="transfer-from" data-review-id="transfer-from"><option>Checking •• 4821</option><option>Savings •• 6108</option></select></label>
+        <label>To account <select id="transfer-to" data-review-id="transfer-to"><option>Savings •• 6108</option><option>Checking •• 4821</option></select></label>
+        <label>Amount <input id="transfer-amount" data-review-id="transfer-amount" type="text" inputmode="decimal" placeholder="$0.00"></label>
+      </div>
+      <p class="muted">Use this preview to review the transfer form with sample accounts.</p>
+    </section>
+
+    <section class="surface activity" id="activity" aria-labelledby="activity-heading" data-review-id="recent-activity">
+      <h2 id="activity-heading">Recent activity</h2>
+      <table aria-labelledby="activity-heading">
+        <thead><tr><th scope="col">Transaction</th><th scope="col">Date</th><th scope="col">Amount</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Monthly pay</th><td>Nov 25</td><td class="credit">+$3,420.00</td></tr>
+          <tr><th scope="row">Savings transfer</th><td>Nov 24</td><td>−$250.00</td></tr>
+          <tr><th scope="row">Grocery shop</th><td>Nov 22</td><td>−$64.18</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>
