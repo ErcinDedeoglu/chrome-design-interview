@@ -64,7 +64,7 @@ For a static review build, run the command with the clean application output
 and a new output directory.
 
 ```sh
-node review/preview/package.mjs app-dist review-dist cx-mock cx-home mock-cx-v1
+node review/preview/package.mjs --app app-dist review-dist cx-web BUILD_SHA
 node review/preview/package.mjs check-clean app-dist
 ```
 
@@ -72,9 +72,10 @@ The command copies the built app, adds the widget to the copy's `index.html`,
 and includes the widget bundle under `/__review/`. The release check rejects
 the injected entry or the review asset directory. The review artifact is
 ready for the preview's static server. Its origin must route
-`/__review/api/` and the inbox pages to the authenticated review server.
-The pilot configuration recognizes the mock CX page and build. Add approved
-application, screen, and build mappings for a DBS rollout.
+`/__review/api/` and the inbox pages to the authenticated review server,
+or use an enrolled preview with a separate feedback origin. The widget uses
+the active path to keep each screen's notes together. The local mock uses
+one fixed page.
 
 For an approved HTTPS preview behind an internal proxy, set `REVIEW_ORIGIN`
 to the preview origin. Preserve that host header when proxying to the loopback
@@ -83,7 +84,7 @@ write checks.
 
 For a review release on a deployed application, see the
 [sandbox deployment guide](deploy/README.md). It covers the separate
-application copy, container, and one-screen configuration.
+application copy, container, and preview registry.
 
 ## Verification
 

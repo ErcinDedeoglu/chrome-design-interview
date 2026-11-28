@@ -11,12 +11,14 @@ const reviewFields = {
   screen: 'REVIEW_SCREEN',
   revision: 'REVIEW_REVISION',
 };
+const slug = /^[a-z][a-z0-9-]{0,63}$/;
+const buildRevision = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export function isReviewPage(page) {
   if (typeof page !== 'string' || page.length > 512 ||
       !/^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/.test(page)) return false;
   const segments = page.split('/');
-  return segments[1] !== '__review' && !segments.some((segment) => segment === '.' || segment === '..');
+  return segments[1].toLowerCase() !== '__review' && !segments.some((segment) => segment === '.' || segment === '..');
 }
 
 export function configuredReview(environment) {
@@ -27,17 +29,92 @@ export function configuredReview(environment) {
   }
 
   const review = Object.fromEntries(fields.map(([field, name]) => [field, environment[name]]));
-  const slug = /^[a-z][a-z0-9-]{0,63}$/;
   if (!slug.test(review.project) || !slug.test(review.screen)) {
     throw new Error('REVIEW_PROJECT and REVIEW_SCREEN must be lowercase slugs.');
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(review.revision)) {
+  if (!buildRevision.test(review.revision)) {
     throw new Error('REVIEW_REVISION must identify the deployed build.');
   }
   if (!isReviewPage(review.page)) {
     throw new Error('REVIEW_PAGE must be an exact preview pathname outside /__review.');
   }
   return Object.freeze(review);
+}
+
+export function configuredOrigin(value, field = 'REVIEW_ORIGIN') {
+  if (!value) return null;
+  const invalid = new Error(`${field} must be one HTTPS origin.`);
+  if (typeof value !== 'string') throw invalid;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) throw invalid;
+  return url;
+}
+
+export function isPreviewPath(page, prefix) {
+  if (typeof page !== 'string' || page.length > 512 ||
+      !/^\/(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%-]+)*\/?)?$/.test(page) ||
+      !(prefix === '/' || page === prefix || page.startsWith(prefix + '/'))) return false;
+  try {
+    const segments = page.split('/').slice(1).map(decodeURIComponent);
+    return segments[0].toLowerCase() !== '__review' && segments.every((segment) =>
+      segment !== '.' && segment !== '..' && !/[/%\\?#\u0000-\u001f\u007f-\u009f]/.test(segment));
+  } catch {
+    return false;
+  }
+}
+
+export function configuredPreviews(value, centralOrigin, legacy) {
+  if (value === undefined) {
+    return [{ ...legacy, origin: centralOrigin?.origin ?? null, prefix: null }];
+  }
+  if (!centralOrigin) throw new Error('Set HTTPS REVIEW_ORIGIN with REVIEW_PREVIEWS.');
+  let entries;
+  try {
+    entries = JSON.parse(value);
+  } catch {
+    throw new Error('REVIEW_PREVIEWS must be a JSON array.');
+  }
+  if (!Array.isArray(entries) || !entries.length) {
+    throw new Error('REVIEW_PREVIEWS must contain at least one preview.');
+  }
+
+  const projects = new Set();
+  const origins = new Set();
+  const previews = entries.map((entry) => {
+    const { origin, project, page, screen, revision, prefix, defaultScreen } = entry ?? {};
+    const previewOrigin = configuredOrigin(origin, 'Preview origin');
+    if (!previewOrigin) throw new Error('Set an HTTPS origin for each preview.');
+    if (typeof project !== 'string' || !slug.test(project) ||
+        typeof screen !== 'string' || !slug.test(screen) ||
+        typeof revision !== 'string' || !buildRevision.test(revision) || !isReviewPage(page)) {
+      throw new Error('Each preview needs a project, page, screen, and deployed revision.');
+    }
+    if (prefix !== undefined || defaultScreen !== undefined) {
+      if (!isReviewPage(prefix) || (prefix !== '/' && prefix.endsWith('/')) || !isPreviewPath(page, prefix) ||
+          typeof defaultScreen !== 'string' || !slug.test(defaultScreen)) {
+        throw new Error('Preview prefix and default screen must describe the approved preview paths.');
+      }
+    }
+    if (projects.has(project) || origins.has(previewOrigin.origin)) {
+      throw new Error('Each preview needs a distinct project and origin.');
+    }
+    projects.add(project);
+    origins.add(previewOrigin.origin);
+    return Object.freeze({ origin: previewOrigin.origin, project, page, screen, revision,
+      prefix: prefix ?? null, defaultScreen });
+  });
+
+  if (legacy !== pilot && !previews.some((preview) => preview.project === legacy.project &&
+      preview.page === legacy.page && preview.screen === legacy.screen)) {
+    throw new Error('The preview registry must preserve the configured project, page, and screen.');
+  }
+  return previews;
 }
 
 export class HttpError extends Error {
@@ -70,10 +147,14 @@ export function id(value) {
 }
 
 export function scope(review, project, page, { optionalPage = false } = {}) {
-  if (project !== review.project || (page !== review.page && !(optionalPage && page === null))) {
+  if (!review || project !== review.project) throw new HttpError(404, 'Review page not found.');
+  if (optionalPage && page === null) {
+    return review.prefix ? { project, page: null, prefix: review.prefix } : { project, page: review.page };
+  }
+  if (page !== review.page && !(review.prefix && isPreviewPath(page, review.prefix))) {
     throw new HttpError(404, 'Review page not found.');
   }
-  return { project, page: review.page };
+  return { project, page };
 }
 
 function anchorSteps(value, { xpath = false, allowEmpty = false } = {}) {

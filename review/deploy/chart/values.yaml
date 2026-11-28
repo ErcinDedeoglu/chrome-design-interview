@@ -5,6 +5,7 @@ review:
   page: ""
   screen: ""
   revision: ""
+  previews: []
 persistence:
   size: 1Gi
   storageClassName: ""

@@ -5,10 +5,17 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { injectReviewWidget } from '../preview/package.mjs';
 import { ReviewStore } from './store.mjs';
-import { commentOperation, configuredReview, HttpError, id, pilot, proposalFor, record, scope } from './validation.mjs';
+import {
+  commentOperation, configuredOrigin, configuredPreviews, configuredReview, HttpError,
+  id, pilot, proposalFor, record, scope,
+} from './validation.mjs';
 
 const api = '/__review/api';
 const health = '/__review/health';
+const previewMethods = new Map([
+  [`${api}/session`, ['GET']],
+  [`${api}/comments`, ['GET', 'POST']],
+]);
 const cookieName = 'uxfb_review_session';
 const maxBody = 32 * 1024;
 const assets = new Map([
@@ -19,6 +26,7 @@ const assets = new Map([
   ['/__review/content.js', ['../../chrome-extension/scripts/content.js', 'text/javascript']],
   ['/__review/content.css', ['../../chrome-extension/styles/content.css', 'text/css']],
 ]);
+const previewAssets = new Set(['/__review/widget.js', '/__review/content.js', '/__review/content.css']);
 const securityHeaders = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; " +
@@ -52,24 +60,12 @@ function getSession(request) {
   return cookie?.slice(prefix.length);
 }
 
-function configuredOrigin(value) {
-  if (!value) return null;
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('REVIEW_ORIGIN must be one HTTPS origin.');
-  }
-  if (url.protocol !== 'https:' || url.username || url.password ||
-      url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('REVIEW_ORIGIN must be one HTTPS origin.');
-  }
-  return url;
-}
-
 function reviewSettings(environment, origin = environment.REVIEW_ORIGIN) {
-  const review = configuredReview(environment);
+  const legacy = configuredReview(environment);
   const expectedOrigin = configuredOrigin(origin);
+  const previews = configuredPreviews(environment.REVIEW_PREVIEWS, expectedOrigin, legacy);
+  const review = environment.REVIEW_PREVIEWS === undefined
+    ? legacy : previews.find((preview) => preview.origin === expectedOrigin.origin) ?? previews[0];
   const bind = environment.REVIEW_BIND ?? '127.0.0.1';
   if (review !== pilot && !expectedOrigin) {
     throw new Error('Set an HTTPS REVIEW_ORIGIN for the configured review screen.');
@@ -78,7 +74,7 @@ function reviewSettings(environment, origin = environment.REVIEW_ORIGIN) {
   if (bind !== '127.0.0.1' && (bind !== '0.0.0.0' || !expectedOrigin || mockScope)) {
     throw new Error('REVIEW_BIND=0.0.0.0 requires an HTTPS REVIEW_ORIGIN and a deployed review screen.');
   }
-  return { review, expectedOrigin, bind };
+  return { review, previews, expectedOrigin, bind };
 }
 
 function requestOrigin(request, expectedOrigin) {
@@ -95,6 +91,62 @@ function requestOrigin(request, expectedOrigin) {
     throw new HttpError(400, 'Use the local review address.');
   }
   return `http://${request.headers.host}`;
+}
+
+function previewCors(request, response, pathname, origin, previews) {
+  const methods = previewMethods.get(pathname);
+  if (!methods) return false;
+  response.setHeader('Vary', 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
+  const source = request.headers.origin;
+  if (!source || source === origin) return false;
+  if (!previews.some((preview) => preview.origin === source)) {
+    throw new HttpError(403, 'Open this action from the review page.');
+  }
+
+  if (request.method === 'OPTIONS') {
+    const method = request.headers['access-control-request-method'];
+    const headers = request.headers['access-control-request-headers'];
+    if (!methods.includes(method) || (headers && headers.toLowerCase().trim() !== 'content-type')) {
+      throw new HttpError(403, 'This preview request is not allowed.');
+    }
+    response.writeHead(204, {
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': source,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Methods': methods.join(', '),
+      'Access-Control-Allow-Headers': 'Content-Type',
+    });
+    response.end();
+    return true;
+  }
+
+  if (!methods.includes(request.method)) throw new HttpError(403, 'This preview request is not allowed.');
+  response.setHeader('Access-Control-Allow-Origin', source);
+  response.setHeader('Access-Control-Allow-Credentials', 'true');
+  return false;
+}
+
+function selectPreview(previews, project) {
+  const preview = previews.find((entry) => entry.project === project);
+  if (!preview) throw new HttpError(404, 'Review page not found.');
+  return preview;
+}
+
+function commentPreview(previews, searchParams, source, origin) {
+  const preview = selectPreview(previews, searchParams.get('project'));
+  if (source && source !== preview.origin && source !== origin) {
+    throw new HttpError(403, 'Open this action from the review page.');
+  }
+  return preview;
+}
+
+function readyComments(store, previews, searchParams) {
+  const project = searchParams.get('project');
+  const page = searchParams.get('page');
+  if (project === null && page !== null) throw new HttpError(404, 'Review page not found.');
+  const selected = project === null ? previews : [selectPreview(previews, project)];
+  return selected.flatMap((preview) => store.ready(scope(preview, preview.project, page, { optionalPage: true })))
+    .sort((first, second) => first.updatedAt.localeCompare(second.updatedAt) || first.number - second.number);
 }
 
 async function readJson(request) {
@@ -165,18 +217,25 @@ async function servePage(response, pathname, review) {
   send(response, 200, type, content);
 }
 
-async function handleRequest(request, response, store, harnessDigest, { review, expectedOrigin }) {
+async function handleRequest(request, response, store, harnessDigest, { review, previews, expectedOrigin }) {
   if (request.method === 'GET' && request.url === health) {
     sendJson(response, 200, { status: 'ok' });
     return;
   }
-  const origin = requestOrigin(request, expectedOrigin);
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new HttpError(400, 'Invalid request path.');
   }
-  const url = new URL(request.url, origin);
+  const url = new URL(request.url, expectedOrigin ?? 'http://localhost');
   const { pathname, searchParams } = url;
   const method = request.method;
+  if (method === 'GET' && previewAssets.has(pathname) &&
+      previews.some((preview) => preview.origin === 'https://' + request.headers.host)) {
+    await servePage(response, pathname, review);
+    return;
+  }
+  const origin = requestOrigin(request, expectedOrigin);
+  const source = request.headers.origin;
+  if (previewCors(request, response, pathname, origin, previews)) return;
 
   if (method === 'GET' && !pathname.startsWith(`${api}/`)) {
     await servePage(response, pathname, review);
@@ -186,7 +245,7 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
   if (pathname.startsWith(`${api}/harness/`)) {
     authenticateHarness(request, harnessDigest);
     if (method === 'GET' && pathname === `${api}/harness/ready`) {
-      sendJson(response, 200, { comments: store.ready(review) });
+      sendJson(response, 200, { comments: readyComments(store, previews, searchParams) });
       return;
     }
     if (method === 'POST' && pathname === `${api}/harness/proposal`) {
@@ -195,7 +254,8 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
         throw new HttpError(400, 'Include the updatedAt value from the harness queue.');
       }
       const comment = store.recordProposal(
-        scope(review, data.project, data.page), id(data.id), data.expectedUpdatedAt, proposalFor(data),
+        scope(selectPreview(previews, data.project), data.project, data.page),
+        id(data.id), data.expectedUpdatedAt, proposalFor(data),
       );
       sendJson(response, 200, { comment });
       return;
@@ -203,6 +263,12 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
     throw new HttpError(404, 'Harness route not found.');
   }
 
+  if (method === 'GET' && pathname === `${api}/previews`) {
+    sendJson(response, 200, { previews: previews.map((entry) => ({
+      origin: entry.origin ?? origin, project: entry.project, page: entry.page, prefix: entry.prefix,
+    })) });
+    return;
+  }
   const token = getSession(request);
   if (method === 'GET' && pathname === `${api}/session`) {
     const session = store.session(token, { renew: true });
@@ -213,14 +279,18 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
   }
   if (method === 'GET' && pathname === `${api}/comments`) {
     identity(store, token);
+    const preview = commentPreview(previews, searchParams, source, origin);
     const page = searchParams.get('page');
-    const selection = scope(review, searchParams.get('project'), page, { optionalPage: true });
+    const selection = scope(preview, preview.project, page, { optionalPage: true });
     sendJson(response, 200, { comments: store.list(selection, { newestFirst: page === null }) });
     return;
   }
 
   if (method !== 'POST') throw new HttpError(404, 'Review route not found.');
-  if (request.headers.origin !== origin) throw new HttpError(403, 'Open this action from the review page.');
+  if (source !== origin && !(pathname === `${api}/comments` &&
+      previews.some((preview) => preview.origin === source))) {
+    throw new HttpError(403, 'Open this action from the review page.');
+  }
   if (pathname === `${api}/sign-in`) {
     const data = await readJson(request);
     const { user, session, maxAge } = store.redeemInvite(data.token);
@@ -236,15 +306,18 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
   }
   if (pathname === `${api}/comments`) {
     const user = identity(store, token);
-    const selection = scope(review, searchParams.get('project'), searchParams.get('page'));
-    const operation = commentOperation(review, await readJson(request));
+    const preview = commentPreview(previews, searchParams, source, origin);
+    if (preview.origin && source !== preview.origin) throw new HttpError(403, 'Open this action from the review page.');
+    const selection = scope(preview, preview.project, searchParams.get('page'));
+    const screen = selection.page === preview.page ? preview.screen : preview.defaultScreen;
+    const operation = commentOperation({ screen, revision: preview.revision }, await readJson(request));
     sendJson(response, 200, { comments: store.mutate(selection, operation, user) });
     return;
   }
   if (pathname === `${api}/ready`) {
     identity(store, token, 'reviewer');
     const data = await readJson(request);
-    const comment = store.markReady(scope(review, data.project, data.page), id(data.id));
+    const comment = store.markReady(scope(selectPreview(previews, data.project), data.project, data.page), id(data.id));
     sendJson(response, 200, { comment });
     return;
   }

@@ -10,12 +10,12 @@
 <body class="review-page inbox-page" data-review-project="__REVIEW_PROJECT__" data-review-page="__REVIEW_PAGE__">
   <header class="site-header">
     <div class="frame site-header-inner">
-      <a class="brand" href="__REVIEW_PAGE__" aria-label="Open review preview">
+      <a class="brand" href="__REVIEW_PAGE__" data-review-preview-link aria-label="Open review preview">
         <span class="brand-mark" aria-hidden="true">UX</span>
         <span>Review preview</span>
       </a>
       <nav class="site-nav" aria-label="Review navigation">
-        <a href="__REVIEW_PAGE__">Open preview</a>
+        <a href="__REVIEW_PAGE__" data-review-preview-link>Open preview</a>
         <button class="quiet-action" id="sign-out" type="button" hidden>Sign out</button>
       </nav>
     </div>
@@ -24,6 +24,10 @@
     <div class="page-heading">
       <h1>Feedback inbox</h1>
       <div class="inbox-actions" id="inbox-actions" hidden>
+        <label class="inbox-project" id="inbox-project-label" hidden>
+          Preview
+          <select id="inbox-project"></select>
+        </label>
         <span class="muted" id="signed-in-user"></span>
         <button class="action action-soft" id="refresh-feedback" type="button">Refresh</button>
       </div>
@@ -46,7 +50,7 @@
       <div id="feedback-empty" class="surface empty-feedback" hidden>
         <h2>No feedback yet</h2>
         <p class="muted">Leave a note on the preview to start the review.</p>
-        <a href="__REVIEW_PAGE__" class="action action-soft">Open preview</a>
+        <a href="__REVIEW_PAGE__" class="action action-soft" data-review-preview-link>Open preview</a>
       </div>
       <ul class="feedback-list" id="feedback-list" aria-label="Review notes"></ul>
     </section>

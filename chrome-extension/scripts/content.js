@@ -29,6 +29,7 @@
   let openCommentId = null;
   let loadedPageKey;
   let storageRevision = 0;
+  let reviewPageVisit = 0;
   const uiRoots = new WeakSet();
   const capturedTargets = new Map();
   const flashes = new Map();
@@ -311,6 +312,7 @@
     if (review) {
       loadedPageKey = key;
       storageRevision++;
+      reviewPageVisit++;
       if (!mode) {
         closeEditor();
         closeExisting();
@@ -354,8 +356,9 @@
       }
       const key = pageStorageKey();
       const revision = storageRevision;
+      const visit = reviewPageVisit;
       review.mutate(key, operation).then((stored) => {
-        if (key !== pageStorageKey() || !review.allowsPage()) return;
+        if (visit !== reviewPageVisit || key !== pageStorageKey() || !review.allowsPage()) return;
         if (revision === storageRevision) {
           storageRevision++;
           updateStoredComments(stored);
@@ -364,7 +367,7 @@
         }
         callback?.({ success: true });
       }, (error) => {
-        if (key === pageStorageKey() && review.allowsPage()) {
+        if (visit === reviewPageVisit && key === pageStorageKey() && review.allowsPage()) {
           showReviewError(error);
           callback?.({ success: false });
         }

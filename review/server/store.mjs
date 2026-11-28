@@ -29,6 +29,20 @@ function view({ project, page, id, number, body, done, metadata, screen, revisio
   };
 }
 
+function commentsWhere({ project, page, prefix }) {
+  if (page !== null) {
+    return { condition: 'comments.project = ? AND comments.page = ?', parameters: [project, page] };
+  }
+  if (prefix === '/') {
+    return { condition: 'comments.project = ?', parameters: [project] };
+  }
+  const boundary = prefix + '/';
+  return {
+    condition: 'comments.project = ? AND (comments.page = ? OR substr(comments.page, 1, ?) = ?)',
+    parameters: [project, prefix, boundary.length, boundary],
+  };
+}
+
 export class ReviewStore {
   constructor(path, now = Date.now) {
     this.now = now;
@@ -174,11 +188,12 @@ export class ReviewStore {
     }
   }
 
-  list({ project, page }, { newestFirst = false } = {}) {
+  list(scope, { newestFirst = false } = {}) {
+    const { condition, parameters } = commentsWhere(scope);
     const order = newestFirst ? 'comments.created_at DESC, comments.number DESC' : 'comments.number';
     return this.db.prepare(
-      `${selectComment} WHERE comments.project = ? AND comments.page = ? ORDER BY ${order}`,
-    ).all(project, page).map(view);
+      `${selectComment} WHERE ${condition} ORDER BY ${order}`,
+    ).all(...parameters).map(view);
   }
 
   find({ project, page }, id) {
@@ -271,11 +286,12 @@ export class ReviewStore {
     });
   }
 
-  ready({ project, page }) {
+  ready(scope) {
+    const { condition, parameters } = commentsWhere(scope);
     return this.db.prepare(
-      `${selectComment} WHERE comments.project = ? AND comments.page = ? AND review_status = 'ready'
+      `${selectComment} WHERE ${condition} AND review_status = 'ready'
        ORDER BY updated_at, number`,
-    ).all(project, page).map(view);
+    ).all(...parameters).map(view);
   }
 
   recordProposal(scope, id, expectedUpdatedAt, proposal) {

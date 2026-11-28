@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Enable feedback across enrolled application previews
+
+- **Scope** Review packaging, browser navigation, and central inbox. Evidence is in the [daily record](daily/2026-11-28.md).
+- **Choice** Package the app once and scope its notes by project and pathname. Enroll exact origins at the central service so approved same-site previews can reuse a host-only browser session.
+- **Reason** The design team can navigate between screens and preview apps with one feedback sign-in. The separate artifact preserves the ordinary application's entry point.
+- **Authority** The user requested “whole backoffice and cx also” and portable setup.
+
 ## 2026-11-28 — Remember the pilot browser
 
 - **Scope** Current feedback origin and browser session. Evidence is in the [daily record](daily/2026-11-28.md).

@@ -56,6 +56,10 @@ spec:
               value: {{ .Values.review.screen | quote }}
             - name: REVIEW_REVISION
               value: {{ .Values.review.revision | quote }}
+            {{- with .Values.review.previews }}
+            - name: REVIEW_PREVIEWS
+              value: {{ . | toJson | quote }}
+            {{- end }}
             {{- if .Values.harnessSecret.name }}
             - name: REVIEW_HARNESS_TOKEN
               valueFrom:

@@ -76,6 +76,24 @@
   flex-wrap: wrap;
 }
 
+.inbox-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.inbox-project select {
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding-inline: 9px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+
 .site-nav a,
 .quiet-action,
 .section-head a {

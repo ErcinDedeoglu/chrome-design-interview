@@ -175,6 +175,129 @@ def verify_approved_page_bootstrap(page, base):
         page.unroute(outside_page, serve_ordinary_spa_entry)
 
 
+def verify_cross_origin_preview(browser):
+    central = "https://feedback.dbsdev.example.test"
+    preview = "https://backoffice.dbsdev.example.test"
+    prefix = "/ux-feedback-preview"
+    legacy_page = prefix + "/payments/direct-debit"
+    other_page = prefix + "/customers/Customer%2012"
+    inbox = central + "/__review/inbox"
+    central_host = urlsplit(central).netloc
+    preview_host = urlsplit(preview).netloc
+    page = browser.new_page()
+    writes = []
+    reads = []
+    html = f"""<!doctype html><button id="pick" data-review-id="pick">Review target</button>
+    <script src="/__review/widget.js" data-project="ex-review" data-screen="direct-debit"
+      data-revision="preview-v1" data-page="{legacy_page}" data-preview-prefix="{prefix}"
+      data-default-screen="ex-backoffice" data-api-origin="{central}" defer></script>"""
+    inbox_html = (ROOT / "review/pages/inbox.html").read_text().replace(
+        "__REVIEW_PROJECT__", "ex-review",
+    ).replace("__REVIEW_PAGE__", legacy_page)
+    files = {
+        "/__review/widget.js": "review/widget/widget.js",
+        "/__review/content.js": "chrome-extension/scripts/content.js",
+        "/__review/content.css": "chrome-extension/styles/content.css",
+        "/__review/inbox.js": "review/pages/inbox.js",
+        "/__review/review.css": "review/pages/review.css",
+    }
+    cors = {
+        "access-control-allow-origin": preview,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-methods": "GET, POST",
+        "access-control-allow-headers": "content-type",
+    }
+
+    def authenticated(incoming):
+        if browser.browser_type.name == "webkit":
+            # WebKit does not expose Cookie in intercepted requests.
+            return any(cookie["name"] == "uxfb_review_session" for cookie in page.context.cookies(central))
+        return "uxfb_review_session=fixture" in (incoming.header_value("cookie") or "")
+
+    def serve_fixture(route):
+        incoming = route.request
+        url = urlsplit(incoming.url)
+        if url.path in files:
+            content_type = "text/javascript" if url.path.endswith(".js") else "text/css"
+            route.fulfill(body=(ROOT / files[url.path]).read_text(), content_type=content_type)
+            return
+        if url.netloc == central_host:
+            if url.path == "/__review/inbox":
+                route.fulfill(body=inbox_html, content_type="text/html")
+            elif url.path == "/__review/api/previews":
+                route.fulfill(json={"previews": [
+                    {"origin": preview, "project": "ex-review", "page": legacy_page, "prefix": prefix},
+                ]})
+            elif incoming.method == "OPTIONS":
+                route.fulfill(status=204, headers=cors)
+            elif not authenticated(incoming):
+                route.fulfill(status=401, headers=cors, json={"error": "Sign in"})
+            elif url.path == "/__review/api/session":
+                route.fulfill(headers=cors, json={"user": {"id": "test-user", "name": "Tester", "role": "designer"}})
+            else:
+                parameters = parse_qs(url.query)
+                assert parameters["project"] == ["ex-review"]
+                if incoming.method == "POST":
+                    writes.append((parameters["page"][0], incoming.post_data_json["screen"]))
+                elif "page" in parameters:
+                    reads.append(parameters["page"][0])
+                route.fulfill(headers=cors, json={"comments": []})
+        elif url.netloc == preview_host:
+            route.fulfill(body=html, content_type="text/html")
+        else:
+            route.abort()
+
+    def add_note():
+        page.get_by_role("button", name="Leave feedback", exact=True).click()
+        page.locator("#pick").click()
+        page.locator("#uxfb-editor-text").fill("Route-specific feedback")
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator("#uxfb-editor")).to_have_count(0)
+
+    try:
+        page.add_init_script(
+            """window.feedbackCredentials = [];
+            const requestFeedback = window.fetch;
+            window.fetch = (url, options) => {
+              if (new URL(url, location.href).origin !== location.origin) {
+                window.feedbackCredentials.push(options.credentials);
+              }
+              return requestFeedback(url, options);
+            };"""
+        )
+        page.route("https://**/*", serve_fixture)
+        page.goto(preview + legacy_page)
+        link = page.get_by_role("link", name="Sign in to leave feedback")
+        expect(link).to_be_visible()
+        page.evaluate("path => history.pushState({}, '', path)", other_page + "?tab=accounts")
+        expect(link).to_have_attribute(
+            "href", inbox + "?project=ex-review&return=https%3A%2F%2Fbackoffice.dbsdev.example.test"
+            "%2Fux-feedback-preview%2Fcustomers%2FCustomer%252012",
+        )
+        page.context.add_cookies([{
+            "name": "uxfb_review_session", "value": "fixture", "url": central,
+            "sameSite": "Strict", "secure": True, "httpOnly": True,
+        }])
+        link.click()
+        expect(page).to_have_url(preview + other_page)
+        expect(page.get_by_role("button", name="Leave feedback", exact=True)).to_be_enabled()
+        add_note()
+        page.evaluate("path => history.pushState({}, '', path)", legacy_page)
+        add_note()
+        assert writes == [(other_page, "ex-backoffice"), (legacy_page, "direct-debit")]
+        assert set(page.evaluate("window.feedbackCredentials")) == {"include"}
+
+        launcher = page.get_by_role("button", name="Leave feedback", exact=True)
+        page.evaluate("history.pushState({}, '', '/ux-feedback-preview-copy/customers')")
+        expect(launcher).to_be_hidden()
+        assert set(reads) == {legacy_page, other_page}
+        page.goto(inbox + "?return=https://unauthorized.example.test/ux-feedback-preview/customers")
+        expect(page.get_by_role("heading", name="No feedback yet")).to_be_visible()
+        assert page.url.startswith(inbox)
+    finally:
+        page.close()
+
+
 def run_browser_flow(playwright, environment, base, harness_token):
     webkit = playwright.webkit.launch()
     chromium = playwright.chromium.launch()
@@ -250,6 +373,9 @@ def run_browser_flow(playwright, environment, base, harness_token):
         verify_route_boundary(second_device, base)
         verify_approved_page_bootstrap(second_device, base)
         print("PASS SPA route scope blocked unapproved startup, requests and stale drafts, and restored the approved page")
+        for browser in (chromium, webkit):
+            verify_cross_origin_preview(browser)
+        print("PASS both browsers shared one feedback identity across origins and kept preview routes separate")
 
         target = {"project": stored["project"], "page": stored["page"], "id": stored["id"]}
         denied = browser_request(second_device, "/__review/api/ready", target)

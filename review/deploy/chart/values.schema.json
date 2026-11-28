@@ -24,7 +24,24 @@
           "pattern": "^/([A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/?)?$"
         },
         "screen": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-        "revision": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+        "revision": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+        "previews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["origin", "project", "page", "screen", "revision"],
+            "properties": {
+              "origin": { "$ref": "#/properties/review/properties/origin" },
+              "project": { "$ref": "#/properties/review/properties/project" },
+              "page": { "$ref": "#/properties/review/properties/page" },
+              "screen": { "$ref": "#/properties/review/properties/screen" },
+              "revision": { "$ref": "#/properties/review/properties/revision" },
+              "prefix": { "$ref": "#/properties/review/properties/page" },
+              "defaultScreen": { "$ref": "#/properties/review/properties/screen" }
+            }
+          }
+        }
       }
     },
     "persistence": {

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createReviewServer } from '../server/main.mjs';
 import { ReviewStore } from '../server/store.mjs';
-import { commentOperation, configuredReview } from '../server/validation.mjs';
+import { commentOperation, configuredPreviews, configuredReview } from '../server/validation.mjs';
 
 const origin = 'https://review.example.test';
 const context = { project: 'ex-pilot', page: '/payments/direct-debit', screen: 'direct-debit', revision: '395bd24' };
@@ -32,10 +32,10 @@ async function listen(server, t) {
   return server.address().port;
 }
 
-function call(port, path, { headers = {}, body } = {}) {
+function call(port, path, { headers = {}, body, method = body === undefined ? 'GET' : 'POST' } = {}) {
   return new Promise((resolve, reject) => {
     const outgoing = request({
-      host: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST',
+      host: '127.0.0.1', port, path, method,
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
     }, (response) => {
       let text = '';
@@ -215,4 +215,127 @@ test('HTTPS pilot probes health and confines inbox, mutations, and the harness t
   });
   assert.equal(ready.status, 200);
   assert.deepEqual(JSON.parse(ready.text).comments.map((comment) => comment.text), ['EX screen feedback']);
+});
+
+const cx = {
+  origin: 'https://cx.example.test', project: 'cx-review', page: '/accounts',
+  screen: 'accounts', revision: 'cx-a8ba', prefix: '/accounts', defaultScreen: 'cx-page',
+};
+const ex = { ...context, origin, prefix: '/', defaultScreen: 'ex-page' };
+
+test('multi-preview configuration requires distinct origins and confined path prefixes', () => {
+  const create = (...previews) => createReviewServer({
+    dbPath: ':memory:', environment: { ...environment, REVIEW_PREVIEWS: JSON.stringify(previews) },
+  });
+  assert.throws(() => create(cx), /preview registry must preserve/);
+  assert.throws(() => create(ex, { ...cx, origin }), /distinct project and origin/);
+  assert.throws(() => create(ex, { ...cx, project: ex.project }), /distinct project and origin/);
+  const remoteOrigin = 'https://cx.other.test';
+  const portable = configuredPreviews(JSON.stringify([ex, { ...cx, origin: remoteOrigin }]), new URL(origin), context);
+  assert.equal(portable[1].origin, remoteOrigin);
+  assert.throws(() => create(ex, { ...cx, origin: 'http://cx.example.test' }), /HTTPS origin/);
+  assert.throws(() => create(ex, { ...cx, prefix: '/account' }), /approved preview paths/);
+  assert.throws(() => create(ex, { ...cx, prefix: '/__review' }), /approved preview paths/);
+});
+
+test('two previews share an inbox and session while limiting origins, paths, and build labels', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-previews-'));
+  const dbPath = join(dir, 'review.sqlite');
+  const store = new ReviewStore(dbPath);
+  const reviewer = store.redeemInvite(store.issueInvite('reviewer@example.test', 'reviewer'));
+  const metadata = { id: 'same-id', selector: 'html > body', xpath: '/html/body', tagName: 'body', reviewId: null };
+  const legacyNote = { kind: 'add', id: 'same-id', text: 'Original EX note', metadata, screen: ex.screen, revision: ex.revision };
+  store.mutate(ex, legacyNote, reviewer.user);
+  store.markReady(ex, legacyNote.id);
+  const retired = { project: cx.project, page: '/accounts-retired' };
+  store.mutate(retired, { ...legacyNote, text: 'Retired scope' }, reviewer.user);
+  store.markReady(retired, legacyNote.id);
+  store.close();
+
+  const harnessToken = 'integration-test-harness-token-000';
+  const port = await listen(createReviewServer({
+    dbPath, harnessToken, environment: { ...environment, REVIEW_PREVIEWS: JSON.stringify([ex, cx]) },
+  }), t);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const read = (response) => JSON.parse(response.text);
+  const staff = { Host: new URL(origin).host, Origin: origin, Cookie: `uxfb_review_session=${reviewer.session}` };
+  const browser = { ...staff, Origin: cx.origin };
+  const unauthorized = { ...staff, Origin: 'https://unregistered.example.test' };
+  const project = `${api}/comments?project=${cx.project}`;
+  const savings = '/accounts/savings';
+  const savingsUrl = `${project}&page=${encodeURIComponent(savings)}`;
+  const preflight = { ...browser, 'Access-Control-Request-Method': 'POST',
+    'Access-Control-Request-Headers': 'content-type' };
+  const allowed = await call(port, savingsUrl, { headers: preflight, method: 'OPTIONS' });
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers['access-control-allow-origin'], cx.origin);
+  assert.equal(allowed.headers['access-control-allow-credentials'], 'true');
+  assert.match(allowed.headers.vary, /Origin/);
+  const blocked = await call(port, savingsUrl, {
+    headers: { ...preflight, Origin: unauthorized.Origin }, method: 'OPTIONS',
+  });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers['access-control-allow-origin'], undefined);
+  assert.equal((await call(port, savingsUrl, {
+    headers: { ...preflight, 'Access-Control-Request-Headers': 'Authorization' }, method: 'OPTIONS',
+  })).status, 403);
+  assert.equal((await call(port, `${api}/sign-in`, { headers: browser, body: {} })).status, 403);
+  const established = await call(port, `${api}/session`, { headers: browser });
+  assert.equal(established.status, 200);
+  assert.equal(established.headers['access-control-allow-origin'], cx.origin);
+  assert.match(established.headers['set-cookie'][0], /SameSite=Strict/);
+  assert.doesNotMatch(established.headers['set-cookie'][0], /Domain=/i);
+  assert.deepEqual(read(await call(port, `${api}/previews`, { headers: staff })), {
+    previews: [ex, cx].map(({ origin, project, page, prefix }) => ({ origin, project, page, prefix })),
+  });
+  const cxHost = { Host: new URL(cx.origin).host };
+  assert.equal((await call(port, '/__review/widget.js', { headers: cxHost })).status, 200);
+  assert.equal((await call(port, '/__review/inbox', { headers: cxHost })).status, 400);
+  assert.equal((await call(port, `${api}/session`, { headers: cxHost })).status, 400);
+  assert.equal((await call(port, '/__review/widget.js', { headers: { Host: 'foreign.example.test' } })).status, 400);
+
+  const operation = { kind: 'add', comment: { id: 'same-id', text: 'New CX note', metadata } };
+  const write = { screen: cx.defaultScreen, revision: cx.revision, operation };
+  assert.equal((await call(port, savingsUrl, { headers: staff, body: write })).status, 403);
+  assert.equal((await call(port, savingsUrl, { headers: unauthorized, body: write })).status, 403);
+  assert.equal((await call(port, `${project}&page=/accounts-retired`, {
+    headers: browser, body: write,
+  })).status, 404);
+  assert.equal((await call(port, savingsUrl, { headers: browser, body: { ...write, screen: cx.screen } })).status, 400);
+  const added = await call(port, savingsUrl, { headers: browser, body: write });
+  assert.equal(added.status, 200);
+  const addedNote = read(added).comments[0];
+  assert.equal(addedNote.page, savings);
+  assert.equal(addedNote.screen, cx.defaultScreen);
+  assert.equal(addedNote.revision, cx.revision);
+  const addPath = (app, page) => `${api}/comments?project=${app.project}&page=${encodeURIComponent(page)}`;
+  const encodedPage = '/accounts/Ada%20Lovelace';
+  assert.equal((await call(port, addPath(cx, encodedPage), { headers: browser })).status, 200);
+  for (const invalid of ['/accounts/%2fblocked', '/accounts/%5cblocked', '/accounts/%2e%2e',
+    '/accounts/%252e%252e', '/accounts/savings?form=blocked', '/accounts/savings#blocked']) {
+    assert.equal((await call(port, addPath(cx, invalid), { headers: browser })).status, 404, invalid);
+  }
+  assert.equal((await call(port, addPath(ex, '/users'), { headers: staff, body: {
+    screen: ex.defaultScreen, revision: ex.revision,
+    operation: { ...operation, comment: { ...operation.comment, text: 'New EX note' } },
+  } })).status, 200);
+  assert.equal((await call(port, addPath(ex, ex.page), { headers: browser })).status, 403);
+  assert.deepEqual(read(await call(port, project, { headers: staff })).comments.map(({ text }) => text), ['New CX note']);
+  assert.deepEqual(
+    read(await call(port, `${api}/comments?project=${ex.project}`, { headers: staff })).comments.map(({ text }) => text),
+    ['New EX note', 'Original EX note'],
+  );
+  const queue = `${api}/ready`;
+  assert.equal((await call(port, queue, {
+    headers: staff, body: { project: cx.project, id: addedNote.id },
+  })).status, 404);
+  assert.equal((await call(port, queue, {
+    headers: staff, body: { project: cx.project, page: savings, id: addedNote.id },
+  })).status, 200);
+  const ready = `${api}/harness/ready`;
+  const harness = { Host: staff.Host, Authorization: `Bearer ${harnessToken}` };
+  assert.deepEqual(read(await call(port, ready, { headers: harness })).comments.map(({ text }) => text),
+    ['Original EX note', 'New CX note']);
+  assert.deepEqual(read(await call(port, `${ready}?project=${cx.project}`, { headers: harness })).comments.map(({ text }) => text),
+    ['New CX note']);
 });
