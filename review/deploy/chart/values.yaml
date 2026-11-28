@@ -1,0 +1,13 @@
+image: ""
+review:
+  origin: ""
+  project: ""
+  page: ""
+  screen: ""
+  revision: ""
+persistence:
+  size: 1Gi
+  storageClassName: ""
+harnessSecret:
+  name: ""
+  key: token

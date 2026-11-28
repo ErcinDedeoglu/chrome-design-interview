@@ -31,7 +31,7 @@
   let storageRevision = 0;
   const uiRoots = new WeakSet();
   const capturedTargets = new Map();
-  const flashes = new WeakMap();
+  const flashes = new Map();
 
   // ── Utilities ──────────────────────────────────────────────────────
 
@@ -279,16 +279,19 @@
   }
 
   function loadComments() {
+    if (review && !review.allowsPage()) return;
     const key = pageStorageKey();
     loadedPageKey = key;
     if (review) {
       const revision = ++storageRevision;
       review.load(key).then((stored) => {
-        if (revision === storageRevision && key === pageStorageKey()) {
+        if (revision === storageRevision && key === pageStorageKey() && review.allowsPage()) {
           updateStoredComments(stored);
         }
       }, (error) => {
-        if (revision === storageRevision && key === pageStorageKey()) showReviewError(error);
+        if (revision === storageRevision && key === pageStorageKey() && review.allowsPage()) {
+          showReviewError(error);
+        }
       });
       return;
     }
@@ -303,10 +306,37 @@
   }
 
   function onPageAddressChanged() {
-    if (loadedPageKey === pageStorageKey()) return;
+    const key = pageStorageKey();
+    if (loadedPageKey === key) return;
+    if (review) {
+      loadedPageKey = key;
+      storageRevision++;
+      if (!mode) {
+        closeEditor();
+        closeExisting();
+      }
+      setMode(false);
+      for (const [element, flash] of flashes) clearFlash(element, flash);
+      const notice = document.getElementById('uxfb-notice');
+      if (notice && uiRoots.has(notice)) {
+        clearTimeout(notice._uxfbTimer);
+        notice.remove();
+      }
+      sidebarEl.style.display = 'none';
+      review.launcher.hidden = !review.allowsPage();
+      updateStoredComments([]);
+      loadComments();
+      return;
+    }
     setMode(false);
     updateStoredComments([]);
     loadComments();
+  }
+
+  function canUseReviewPage() {
+    if (!review) return true;
+    if (loadedPageKey !== pageStorageKey()) onPageAddressChanged();
+    return review.allowsPage();
   }
 
   function onCommentsChanged(changes, area) {
@@ -318,16 +348,26 @@
 
   function mutateComments(operation, callback) {
     if (review) {
+      if (!canUseReviewPage()) {
+        callback?.({ success: false });
+        return;
+      }
       const key = pageStorageKey();
+      const revision = storageRevision;
       review.mutate(key, operation).then((stored) => {
-        if (key === pageStorageKey()) {
+        if (key !== pageStorageKey() || !review.allowsPage()) return;
+        if (revision === storageRevision) {
           storageRevision++;
           updateStoredComments(stored);
+        } else {
+          loadComments();
         }
         callback?.({ success: true });
       }, (error) => {
-        if (key === pageStorageKey()) showReviewError(error);
-        callback?.({ success: false });
+        if (key === pageStorageKey() && review.allowsPage()) {
+          showReviewError(error);
+          callback?.({ success: false });
+        }
       });
       return;
     }
@@ -397,6 +437,7 @@
   }
 
   function repositionBadges() {
+    if (!canUseReviewPage()) return;
     const layer = document.getElementById('uxfb-badge-layer');
     if (layer) {
       comments.forEach((comment) => {
@@ -549,8 +590,8 @@
       setMode(false);
       sidebarEl.style.display = 'none';
       if (review) {
-        review.launcher.hidden = false;
-        review.launcher.focus();
+        review.launcher.hidden = !review.allowsPage();
+        if (!review.launcher.hidden) review.launcher.focus();
       }
       repositionBadges();
     });
@@ -797,6 +838,7 @@
   // ── Comment Editor ─────────────────────────────────────────────────
 
   function openEditor(el, x, y, initialText, commentId) {
+    if (!canUseReviewPage()) return;
     closeEditor();
     // Likewise, opening a new comment must dismiss any existing-comments popover.
     closeExisting();
@@ -858,6 +900,7 @@
   }
 
   function saveComment() {
+    if (!canUseReviewPage()) return;
     if (!editorEl || (!currentTargetMetadata && !editingCommentId)) return;
     const editor = editorEl;
     const save = editor.querySelector('#uxfb-editor-save');
@@ -919,6 +962,7 @@
   // ── Element Navigation & Flash ─────────────────────────────────────
 
   function scrollToElement(comment) {
+    if (!canUseReviewPage()) return;
     const el = resolveElement(comment);
     if (!el) {
       // Silent failure here would leave the designer thinking the element is
@@ -941,13 +985,16 @@
     clearTimeout(flash.timer);
     el.style.outline = '3px solid #4285f4';
     el.style.outlineOffset = '2px';
-    flash.timer = setTimeout(() => {
-      el.style.outline = flash.outline;
-      el.style.outlineOffset = flash.offset;
-      if (flash.style === null && el.getAttribute('style') === '') el.removeAttribute('style');
-      flashes.delete(el);
-    }, 2000);
+    flash.timer = setTimeout(() => clearFlash(el, flash), 2000);
     flashes.set(el, flash);
+  }
+
+  function clearFlash(el, flash) {
+    clearTimeout(flash.timer);
+    el.style.outline = flash.outline;
+    el.style.outlineOffset = flash.offset;
+    if (flash.style === null && el.getAttribute('style') === '') el.removeAttribute('style');
+    flashes.delete(el);
   }
 
   function showNotice(text) {
@@ -1015,6 +1062,7 @@
   }
 
   function drawHover(el) {
+    if (!canUseReviewPage()) return;
     const layer = getHoverLayer();
     const box = layer.querySelector('#uxfb-hover-box');
     const label = layer.querySelector('#uxfb-hover-label');
@@ -1047,7 +1095,7 @@
   let pointerY = null;
 
   function onHoverMove(e) {
-    if (!mode) return;
+    if (!canUseReviewPage() || !mode) return;
     if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
       pointerX = e.clientX;
       pointerY = e.clientY;
@@ -1085,7 +1133,7 @@
     clearTimeout(hoverPreviewTimer);
     hoverPreviewTimer = setTimeout(() => {
       // Never take over a comment the user is currently writing.
-      if (editorEl) return;
+      if (!canUseReviewPage() || editorEl) return;
       // Only now, after resting on the new element, is the current popover
       // retargeted. Passing over other elements in transit never closes it.
       closeExisting();
@@ -1113,7 +1161,7 @@
   // ── Click Interception ─────────────────────────────────────────────
 
   function onPageClick(e) {
-    if (review && loadedPageKey !== pageStorageKey()) onPageAddressChanged();
+    if (!canUseReviewPage()) return;
     // A numbered badge is the visible handle for an element's comments, so
     // clicking it must show them. Falling through to the "our own UI" early
     // return here made the badges look broken.
@@ -1313,6 +1361,7 @@
    * available outside capture mode.
    */
   function setMode(next) {
+    if (next && !canUseReviewPage()) return;
     const wasMode = mode;
     mode = next;
     // Wire listeners only on an actual transition. Re-adding them on every
@@ -1488,6 +1537,7 @@
   }
 
   function onKeyDown(e) {
+    if (!canUseReviewPage()) return;
     // Enter submits only with a modifier: an annotation tool is used to write
     // prose, so a bare Enter must stay a newline.
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -1575,13 +1625,16 @@
     injectSidebar();
     if (review) {
       sidebarEl.style.display = 'none';
+      review.launcher.hidden = !review.allowsPage();
       uiRoots.add(review.launcher);
       review.launcher.addEventListener('click', () => {
+        if (!canUseReviewPage()) return;
         setMode(true);
         loadComments();
       });
       review.launcher.disabled = false;
-      window.addEventListener('popstate', onPageAddressChanged);
+      loadedPageKey = pageStorageKey();
+      review.onPathChange(onPageAddressChanged);
       window.addEventListener('focus', () => {
         if (loadedPageKey !== pageStorageKey()) onPageAddressChanged();
         else loadComments();
@@ -1596,7 +1649,7 @@
     document.addEventListener('click', onPageClick, true);
     window.addEventListener('scroll', repositionBadges, true);
     window.addEventListener('resize', repositionBadges);
-    window.navigation?.addEventListener('currententrychange', onPageAddressChanged);
+    if (!review) window.navigation?.addEventListener('currententrychange', onPageAddressChanged);
   }
 
   if (document.readyState === 'loading') {

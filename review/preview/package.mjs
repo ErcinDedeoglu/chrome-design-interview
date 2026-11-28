@@ -1,6 +1,7 @@
 import { lstat, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isReviewPage } from '../server/validation.mjs';
 
 const widgetPath = '/__review/widget.js';
 const assets = new Map([
@@ -15,16 +16,20 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.test(value);
 }
 
-export function injectReviewWidget(html, { project, screen, revision }) {
+export function injectReviewWidget(html, { project, screen, revision, page }) {
   if (!matches(project, namePattern) || !matches(screen, namePattern) ||
       !matches(revision, revisionPattern)) {
     throw new Error('Provide a project slug, screen slug, and deployed revision.');
+  }
+  if (page !== undefined && !isReviewPage(page)) {
+    throw new Error('Provide an exact preview page pathname.');
   }
   if (html.includes(widgetPath)) throw new Error('The HTML already loads the review widget.');
 
   const closing = /<\/body\s*>\s*(?:<\/html\s*>\s*)?$/i.exec(html);
   if (!closing) throw new Error('The preview entry needs a closing body tag.');
-  const instruction = `<script src="${widgetPath}" data-project="${project}" data-screen="${screen}" data-revision="${revision}" defer referrerpolicy="no-referrer"></script>\n`;
+  const pageAttribute = page ? ` data-page="${page}"` : '';
+  const instruction = `<script src="${widgetPath}" data-project="${project}" data-screen="${screen}" data-revision="${revision}"${pageAttribute} defer referrerpolicy="no-referrer"></script>\n`;
   return html.slice(0, closing.index) + instruction + html.slice(closing.index);
 }
 
@@ -90,11 +95,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (args.length === 2 && args[0] === 'check-clean') {
       await assertCleanRelease(args[1]);
       console.log('Release artifact is clean.');
-    } else if (args.length === 5) {
-      const [source, output, project, screen, revision] = args;
-      console.log(await packageReview(source, output, { project, screen, revision }));
+    } else if (args.length === 5 || args.length === 6) {
+      const [source, output, project, screen, revision, page] = args;
+      console.log(await packageReview(source, output, { project, screen, revision, page }));
     } else {
-      throw new Error('Usage: node review/preview/package.mjs SOURCE OUTPUT PROJECT SCREEN REVISION\n' +
+      throw new Error('Usage: node review/preview/package.mjs SOURCE OUTPUT PROJECT SCREEN REVISION [PAGE]\n' +
         '   or: node review/preview/package.mjs check-clean DIRECTORY');
     }
   } catch (error) {

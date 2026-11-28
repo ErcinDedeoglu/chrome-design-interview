@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ux-feedback-pilot
+description: Isolated team feedback service for one review screen
+type: application
+version: 0.1.0

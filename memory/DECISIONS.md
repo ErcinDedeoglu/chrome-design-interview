@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Isolate the sandbox review release
+
+- **Scope** Pilot hosting and generated application artifacts. Checkout evidence is in the [daily record](daily/2026-11-28.md).
+- **Choice** Serve one screen and build from a private HTTPS preview. Run the inbox and feedback store in a separate service with its own persistent volume, and route review requests on the preview's origin.
+- **Reason** The review artifact, data, and deployment can be verified independently of the shared sandbox application release.
+- **Authority** The user requested a real pilot and supplied a target namespace. The [deployment guide](../review/deploy/README.md) records the verified local delivery path.
+
 ## 2026-11-28 — Own the team review workflow
 
 - **Scope** Local mock CX pilot and preview artifacts. Checkout evidence is in the [daily record](daily/2026-11-28.md).

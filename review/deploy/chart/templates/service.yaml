@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ux-feedback-pilot.selector" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ux-feedback-pilot.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      protocol: TCP
+      port: 4178
+      targetPort: http

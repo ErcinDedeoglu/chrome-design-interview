@@ -1,0 +1,17 @@
+**
+!review/
+!review/server/
+!review/server/*.mjs
+!review/pages/
+!review/pages/*.html
+!review/pages/inbox.js
+!review/pages/review.css
+!review/preview/
+!review/preview/package.mjs
+!review/widget/
+!review/widget/widget.js
+!chrome-extension/
+!chrome-extension/scripts/
+!chrome-extension/scripts/content.js
+!chrome-extension/styles/
+!chrome-extension/styles/content.css

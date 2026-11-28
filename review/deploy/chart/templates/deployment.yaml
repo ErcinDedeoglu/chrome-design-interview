@@ -1,0 +1,88 @@
+{{- include "ux-feedback-pilot.validatePath" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ux-feedback-pilot.selector" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ux-feedback-pilot.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ux-feedback-pilot.selector" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: review
+          image: {{ .Values.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 4178
+          env:
+            - name: REVIEW_BIND
+              value: "0.0.0.0"
+            - name: REVIEW_PORT
+              value: "4178"
+            - name: REVIEW_DB
+              value: /var/lib/ux-feedback/pilot.sqlite
+            - name: REVIEW_ORIGIN
+              value: {{ .Values.review.origin | quote }}
+            - name: REVIEW_PROJECT
+              value: {{ .Values.review.project | quote }}
+            - name: REVIEW_PAGE
+              value: {{ .Values.review.page | quote }}
+            - name: REVIEW_SCREEN
+              value: {{ .Values.review.screen | quote }}
+            - name: REVIEW_REVISION
+              value: {{ .Values.review.revision | quote }}
+            {{- if .Values.harnessSecret.name }}
+            - name: REVIEW_HARNESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.harnessSecret.name | quote }}
+                  key: {{ .Values.harnessSecret.key | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /__review/health
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ (urlParse .Values.review.origin).host | lower | trimSuffix ":443" | quote }}
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: review-data
+              mountPath: /var/lib/ux-feedback
+      volumes:
+        - name: review-data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-data

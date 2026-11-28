@@ -154,14 +154,10 @@ export class ReviewStore {
     }
   }
 
-  list({ project, page }) {
-    if (page === null) {
-      return this.db.prepare(
-        `${selectComment} WHERE comments.project = ? ORDER BY comments.created_at DESC, comments.number DESC`,
-      ).all(project).map(view);
-    }
+  list({ project, page }, { newestFirst = false } = {}) {
+    const order = newestFirst ? 'comments.created_at DESC, comments.number DESC' : 'comments.number';
     return this.db.prepare(
-      `${selectComment} WHERE comments.project = ? AND comments.page = ? ORDER BY comments.number`,
+      `${selectComment} WHERE comments.project = ? AND comments.page = ? ORDER BY ${order}`,
     ).all(project, page).map(view);
   }
 
@@ -255,10 +251,11 @@ export class ReviewStore {
     });
   }
 
-  ready() {
+  ready({ project, page }) {
     return this.db.prepare(
-      `${selectComment} WHERE review_status = 'ready' ORDER BY updated_at, project, page, number`,
-    ).all().map(view);
+      `${selectComment} WHERE comments.project = ? AND comments.page = ? AND review_status = 'ready'
+       ORDER BY updated_at, number`,
+    ).all(project, page).map(view);
   }
 
   recordProposal(scope, id, expectedUpdatedAt, proposal) {

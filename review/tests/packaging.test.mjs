@@ -38,6 +38,12 @@ test('only the separate review artifact includes the widget', async () => {
 test('injection requires valid context and refuses duplicate or incomplete HTML', () => {
   assert.throws(() => injectReviewWidget(compiledHtml, { ...identity, project: 'cx" unsafe' }), /project slug/);
   assert.throws(() => injectReviewWidget(compiledHtml, {}), /project slug/);
+  assert.throws(() => injectReviewWidget(compiledHtml, { ...identity, page: '//other.example.test' }), /pathname/);
+  assert.throws(() => injectReviewWidget(compiledHtml, { ...identity, page: '/cx/../settings' }), /pathname/);
+  assert.throws(() => injectReviewWidget(compiledHtml, { ...identity, page: '/cx?debug=1' }), /pathname/);
+  assert.throws(() => injectReviewWidget(compiledHtml, { ...identity, page: '/__review/inbox' }), /pathname/);
+  assert.match(injectReviewWidget(compiledHtml, { ...identity, page: '/payments/direct-debit' }),
+    /data-page="\/payments\/direct-debit"/);
   assert.throws(() => injectReviewWidget('<div>partial response</div>', identity), /closing body tag/);
   assert.throws(() => injectReviewWidget(injectReviewWidget(compiledHtml, identity), identity), /already loads/);
 });

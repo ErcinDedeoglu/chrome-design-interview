@@ -2,7 +2,7 @@
   'use strict';
 
   const api = '/__review/api';
-  const project = 'cx-mock';
+  const { reviewProject: project, reviewPage: previewPage } = document.body.dataset;
   const status = document.getElementById('inbox-status');
   const error = document.getElementById('inbox-error');
   const signInCard = document.getElementById('sign-in-card');
@@ -17,7 +17,7 @@
   const list = document.getElementById('feedback-list');
 
   const returnTo = new URLSearchParams(window.location.search).get('return');
-  const demoReturn = returnTo === '/cx';
+  const returnToPreview = returnTo === previewPage;
   const invitation = new URLSearchParams(window.location.hash.slice(1)).get('invite');
   if (invitation !== null) {
     inviteInput.value = invitation;
@@ -72,8 +72,8 @@
     signInCard.hidden = true;
     inboxActions.hidden = false;
     signOutButton.hidden = false;
-    if (demoReturn) {
-      window.location.assign('/cx');
+    if (returnToPreview) {
+      window.location.assign(previewPage);
       return;
     }
     await refreshFeedback();
@@ -187,7 +187,7 @@
     status.textContent = 'Loading feedback…';
     showError();
     try {
-      const { comments } = await request(`/comments?project=${project}`);
+      const { comments } = await request('/comments?' + new URLSearchParams({ project }));
       if (user !== currentUser) return;
       list.replaceChildren(...comments.map(renderNote));
       empty.hidden = comments.length > 0;

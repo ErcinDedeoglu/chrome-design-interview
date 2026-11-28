@@ -19,6 +19,11 @@ and uses a same-origin server for prototype feedback and harness proposals.
 Its packager copies the built app before adding the review assets. See the
 [cross-engine evidence](daily/2026-11-28.md).
 
+The [sandbox release](../review/deploy/README.md) binds review capture to one
+explicit screen path and an HTTPS origin. Helm renders the separate service
+and database volume. The private host and application copy are supplied by
+the sandbox deployment path.
+
 The service worker serializes comment changes by the existing origin and
 pathname storage key. The sidebar updates from committed storage changes.
 Evidence is in [the 2026-11-28 log](daily/2026-11-28.md).

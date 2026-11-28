@@ -77,10 +77,14 @@ to the preview origin. Preserve that host header when proxying to the loopback
 server. The server uses it for its invite URLs, cookie security, and browser
 write checks.
 
+For a review release on a deployed application, see the
+[sandbox deployment guide](deploy/README.md). It covers the separate
+application copy, container, and one-screen configuration.
+
 ## Verification
 
 ```sh
-node --test review/tests/packaging.test.mjs
+node --test review/tests/*.test.mjs
 python3 review/tests/pilot.py
 sh chrome-extension/tests/run-all.sh
 ```

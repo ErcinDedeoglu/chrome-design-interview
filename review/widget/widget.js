@@ -1,16 +1,35 @@
 (() => {
   'use strict';
 
-  const { project, screen, revision } = document.currentScript.dataset;
+  const { project, screen, revision, page = location.pathname } = document.currentScript.dataset;
   const scopeName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
   if (![project, screen, revision].every((part) => part && scopeName.test(part))) return;
+  if (!page.startsWith('/') || page.startsWith('//') || /[?#\\]/.test(page) ||
+      new URL(page, location.origin).pathname !== page) return;
   if (document.getElementById('uxfb-web-launch')) return;
 
+  const allowsPage = () => location.pathname === page;
   const base = location.origin + '/__review';
   const inbox = base + '/inbox';
-  const commentsEndpoint = (page) => base + '/api/comments?' +
-    new URLSearchParams({ project, page });
-  const signInLink = () => inbox + '?' + new URLSearchParams({ return: location.pathname });
+  const commentsEndpoint = base + '/api/comments?' + new URLSearchParams({ project, page });
+  const signInLink = inbox + '?' + new URLSearchParams({ return: page });
+
+  function watchPath(onChange) {
+    let pathname = location.pathname;
+    const checkPath = () => {
+      if (pathname === location.pathname) return;
+      pathname = location.pathname;
+      onChange();
+    };
+    window.addEventListener('popstate', checkPath);
+    if (window.navigation) {
+      window.navigation.addEventListener('currententrychange', checkPath);
+    } else {
+      // History pushState/replaceState do not emit popstate in older browsers.
+      // Capture and API calls also check the live path before doing any work.
+      window.setInterval(checkPath, 100);
+    }
+  }
 
   async function request(url, options = {}) {
     const controller = new AbortController();
@@ -39,8 +58,11 @@
     }
   }
 
-  async function readComments(page, options) {
-    const response = await request(commentsEndpoint(page), options);
+  async function readComments(pathname, options) {
+    if (pathname !== page || !allowsPage()) {
+      throw new Error('Return to the approved review page.');
+    }
+    const response = await request(commentsEndpoint, options);
     if (!Array.isArray(response?.comments)) {
       throw new Error('The feedback server returned an unexpected response.');
     }
@@ -63,7 +85,7 @@
 
   function resolve(comment, findUnique) {
     const anchor = comment.metadata;
-    if (comment.screen !== screen) return null;
+    if (!allowsPage() || comment.page !== page || comment.screen !== screen) return null;
     const candidate = findUnique(anchor.selector);
     if (!candidate || candidate.tagName.toLowerCase() !== anchor.tagName) return null;
     if (anchor.reviewId) {
@@ -87,64 +109,83 @@
     link.referrerPolicy = 'no-referrer';
     link.textContent = label;
     if (title) link.title = title;
+    link.hidden = !allowsPage();
     launcher.replaceWith(link);
+    return link;
   }
 
-  async function mount() {
-    if (document.getElementById('uxfb-web-launch')) return;
+  function mount() {
+    let launcher;
+    let onRuntimePathChange;
 
-    const style = document.createElement('link');
-    style.rel = 'stylesheet';
-    style.href = base + '/content.css';
-    style.referrerPolicy = 'no-referrer';
-    document.head.append(style);
-
-    const launcher = document.createElement('button');
-    launcher.id = 'uxfb-web-launch';
-    launcher.type = 'button';
-    launcher.textContent = 'Leave feedback';
-    launcher.disabled = true;
-    launcher.setAttribute('aria-controls', 'uxfb-sidebar');
-    document.body.append(launcher);
-
-    let session;
-    try {
-      session = await request(base + '/api/session');
-      if (!session?.user?.id) throw new Error('The feedback session is unavailable.');
-    } catch (error) {
-      if (error.signInRequired) makeLink(launcher, 'Sign in to leave feedback', signInLink());
-      else makeLink(launcher, 'Feedback inbox', inbox, 'Feedback is temporarily unavailable.');
-      return;
+    function updateRoute() {
+      if (onRuntimePathChange) onRuntimePathChange();
+      else if (launcher) launcher.hidden = !allowsPage();
+      else if (allowsPage()) void start();
     }
 
-    let pendingMutation = Promise.resolve();
-    globalThis.uxfbReview = {
-      user: session.user,
-      launcher,
-      inbox,
-      capture,
-      resolve,
-      load: readComments,
-      mutate(page, operation) {
-        const pending = pendingMutation.then(() => readComments(page, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ operation, screen, revision }),
-        }));
-        pendingMutation = pending.catch(() => {});
-        return pending;
-      },
-    };
+    async function start() {
+      if (document.getElementById('uxfb-web-launch')) return;
 
-    const runtime = document.createElement('script');
-    runtime.id = 'uxfb-review-runtime';
-    runtime.src = base + '/content.js';
-    runtime.referrerPolicy = 'no-referrer';
-    runtime.addEventListener('error', () => {
-      delete globalThis.uxfbReview;
-      makeLink(launcher, 'Feedback inbox', inbox, 'The feedback widget could not load.');
-    }, { once: true });
-    document.head.append(runtime);
+      const style = document.createElement('link');
+      style.rel = 'stylesheet';
+      style.href = base + '/content.css';
+      style.referrerPolicy = 'no-referrer';
+      document.head.append(style);
+
+      launcher = document.createElement('button');
+      launcher.id = 'uxfb-web-launch';
+      launcher.type = 'button';
+      launcher.textContent = 'Leave feedback';
+      launcher.disabled = true;
+      launcher.setAttribute('aria-controls', 'uxfb-sidebar');
+      document.body.append(launcher);
+
+      let session;
+      try {
+        session = await request(base + '/api/session');
+        if (!session?.user?.id) throw new Error('The feedback session is unavailable.');
+      } catch (error) {
+        launcher = error.signInRequired
+          ? makeLink(launcher, 'Sign in to leave feedback', signInLink)
+          : makeLink(launcher, 'Feedback inbox', inbox, 'Feedback is temporarily unavailable.');
+        return;
+      }
+
+      let pendingMutation = Promise.resolve();
+      globalThis.uxfbReview = {
+        user: session.user,
+        launcher,
+        inbox,
+        capture,
+        resolve,
+        allowsPage,
+        onPathChange(callback) { onRuntimePathChange = callback; },
+        load: readComments,
+        mutate(pathname, operation) {
+          const pending = pendingMutation.then(() => readComments(pathname, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ operation, screen, revision }),
+          }));
+          pendingMutation = pending.catch(() => {});
+          return pending;
+        },
+      };
+
+      const runtime = document.createElement('script');
+      runtime.id = 'uxfb-review-runtime';
+      runtime.src = base + '/content.js';
+      runtime.referrerPolicy = 'no-referrer';
+      runtime.addEventListener('error', () => {
+        delete globalThis.uxfbReview;
+        launcher = makeLink(launcher, 'Feedback inbox', inbox, 'The feedback widget could not load.');
+      }, { once: true });
+      document.head.append(runtime);
+    }
+
+    watchPath(updateRoute);
+    updateRoute();
   }
 
   if (document.readyState === 'loading') {

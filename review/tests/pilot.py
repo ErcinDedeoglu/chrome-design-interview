@@ -103,11 +103,87 @@ def browser_request(page, endpoint, payload=None):
     )
 
 
+def verify_route_boundary(page, base):
+    launcher = page.get_by_role("button", name="Leave feedback", exact=True)
+    if launcher.is_visible():
+        launcher.click()
+    page.locator("#accounts-heading").click()
+    page.locator("#uxfb-editor-text").fill("Draft must stay on the approved screen.")
+
+    requests = []
+
+    def remember_review_request(request):
+        if "/__review/api/comments?" in request.url:
+            requests.append((request.method, request.url))
+
+    page.on("request", remember_review_request)
+    try:
+        page.evaluate("""() => {
+            const staleSave = document.querySelector('#uxfb-editor-save');
+            history.pushState({}, '', '/not-approved');
+            staleSave.click();
+        }""")
+        expect(page.locator("#uxfb-editor")).to_have_count(0)
+        expect(page.locator("#uxfb-existing")).to_have_count(0)
+        expect(page.locator(".uxfb-badge")).to_have_count(0)
+        expect(page.locator(".uxfb-row-text")).to_have_count(0)
+        expect(page.locator("#uxfb-sidebar")).to_be_hidden()
+        expect(launcher).to_be_hidden()
+        page.locator("#transfer-action").click()
+        expect(page).to_have_url(base + "/not-approved#transfer-panel")
+        assert not requests, "the widget made a comments request outside its approved page"
+
+        page.evaluate("history.replaceState({}, '', '/cx?preview-tab=activity')")
+        expect(launcher).to_be_visible()
+        expect(page.locator(".uxfb-badge").first).to_have_text("1")
+        assert requests and all(
+            method == "GET" and url == base + COMMENTS_API for method, url in requests
+        )
+    finally:
+        page.remove_listener("request", remember_review_request)
+
+
+def verify_approved_page_bootstrap(page, base):
+    outside_page = base + "/not-approved"
+
+    def serve_ordinary_spa_entry(route):
+        response = route.fetch(url=base + "/cx")
+        html = response.text()
+        if 'data-page="/cx"' not in html:
+            html = html.replace('data-project="cx-mock"', 'data-page="/cx" data-project="cx-mock"', 1)
+        route.fulfill(response=response, body=html)
+
+    requests = []
+
+    def remember_api_call(request):
+        if "/__review/api/" in request.url:
+            requests.append(request.url)
+
+    page.route(outside_page, serve_ordinary_spa_entry)
+    page.on("request", remember_api_call)
+    try:
+        page.goto(outside_page, wait_until="networkidle")
+        expect(page.locator("#uxfb-web-launch")).to_have_count(0)
+        expect(page.locator("#uxfb-sidebar")).to_have_count(0)
+        assert not requests, "an unapproved entry page initialized the widget"
+
+        page.evaluate("history.pushState({}, '', '/cx')")
+        expect(page.get_by_role("button", name="Leave feedback", exact=True)).to_be_enabled()
+        expect(page.locator(".uxfb-badge").first).to_have_text("1")
+    finally:
+        page.remove_listener("request", remember_api_call)
+        page.unroute(outside_page, serve_ordinary_spa_entry)
+
+
 def run_browser_flow(playwright, environment, base, harness_token):
     webkit = playwright.webkit.launch()
     chromium = playwright.chromium.launch()
     designer = webkit.new_page()
     second_device = chromium.new_page()
+    # Exercise browsers without the Navigation API as well as the native path.
+    second_device.add_init_script(
+        "Object.defineProperty(window, 'navigation', { value: undefined });"
+    )
     reviewer = chromium.new_page()
     designer_token = invite(environment, "designer@example.test", "designer")
     try:
@@ -154,6 +230,7 @@ def run_browser_flow(playwright, environment, base, harness_token):
             stored["metadata"]["selector"],
         )
         print("PASS WebKit authored a comment on the exact clicked element with a minimized payload")
+        verify_route_boundary(designer, base)
 
         sign_in(
             second_device, base, invite(environment, "designer@example.test", "designer"),
@@ -166,6 +243,9 @@ def run_browser_flow(playwright, environment, base, harness_token):
         assert restored["id"] == stored["id"] and restored["author"] == stored["author"]
         assert browser_request(second_device, "/__review/api/session")["data"]["user"]["id"] == stored["author"]["id"]
         print("PASS Chromium restored the same author and numbered thread after independent sign-in")
+        verify_route_boundary(second_device, base)
+        verify_approved_page_bootstrap(second_device, base)
+        print("PASS SPA route scope blocked unapproved startup, requests and stale drafts, and restored the approved page")
 
         target = {"project": stored["project"], "page": stored["page"], "id": stored["id"]}
         denied = browser_request(second_device, "/__review/api/ready", target)

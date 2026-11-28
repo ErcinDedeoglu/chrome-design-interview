@@ -191,6 +191,8 @@ async function click(cdp, context, selector, inset = null) {
 }
 
 async function save(cdp, context, text) {
+  await waitFor('the focused comment editor before saving', () =>
+    evaluate(cdp, context, 'document.activeElement?.id === "uxfb-editor-text"'));
   await cdp.send('Input.insertText', { text });
   await click(cdp, context, '#uxfb-editor-save');
 }
@@ -560,7 +562,9 @@ async function main() {
     check('a different page starts without the first demo page’s comments',
       (await getComments(cdp, iso, CONTAINER_URL)).length === 0 &&
       await view(`document.querySelectorAll('.uxfb-row').length === 0`));
+    await view('window.scrollTo(0, 0)');
     await clickPage('#uxfb-capture-toggle');
+    await waitFor('capture enabled on the container fixture', async () => await mode() === 'Stop commenting');
     await click(cdp, mainCtx, '#long-section', 8);
     await saveComment('Review the whole section spacing');
     await waitFor('the large container comment', async () =>

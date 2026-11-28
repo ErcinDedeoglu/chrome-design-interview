@@ -5,13 +5,13 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { injectReviewWidget } from '../preview/package.mjs';
 import { ReviewStore } from './store.mjs';
-import { commentOperation, HttpError, id, pilot, proposalFor, record, scope } from './validation.mjs';
+import { commentOperation, configuredReview, HttpError, id, pilot, proposalFor, record, scope } from './validation.mjs';
 
 const api = '/__review/api';
+const health = '/__review/health';
 const cookieName = 'uxfb_review_session';
 const maxBody = 32 * 1024;
 const assets = new Map([
-  [pilot.page, ['../pages/cx.html', 'text/html']],
   ['/__review/inbox', ['../pages/inbox.html', 'text/html']],
   ['/__review/review.css', ['../pages/review.css', 'text/css']],
   ['/__review/inbox.js', ['../pages/inbox.js', 'text/javascript']],
@@ -27,8 +27,8 @@ const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function databasePath() {
-  return process.env.REVIEW_DB || fileURLToPath(new URL('../../.review-local/pilot.sqlite', import.meta.url));
+function databasePath(environment) {
+  return environment.REVIEW_DB || fileURLToPath(new URL('../../.review-local/pilot.sqlite', import.meta.url));
 }
 
 function send(response, status, type, body, headers = {}) {
@@ -65,6 +65,20 @@ function configuredOrigin(value) {
     throw new Error('REVIEW_ORIGIN must be one HTTPS origin.');
   }
   return url;
+}
+
+function reviewSettings(environment, origin = environment.REVIEW_ORIGIN) {
+  const review = configuredReview(environment);
+  const expectedOrigin = configuredOrigin(origin);
+  const bind = environment.REVIEW_BIND ?? '127.0.0.1';
+  if (review !== pilot && !expectedOrigin) {
+    throw new Error('Set an HTTPS REVIEW_ORIGIN for the configured review screen.');
+  }
+  const mockScope = Object.keys(pilot).every((key) => review[key] === pilot[key]);
+  if (bind !== '127.0.0.1' && (bind !== '0.0.0.0' || !expectedOrigin || mockScope)) {
+    throw new Error('REVIEW_BIND=0.0.0.0 requires an HTTPS REVIEW_ORIGIN and a deployed review screen.');
+  }
+  return { review, expectedOrigin, bind };
 }
 
 function requestOrigin(request, expectedOrigin) {
@@ -132,22 +146,30 @@ function authenticateHarness(request, harnessDigest) {
   }
 }
 
-async function servePage(response, pathname) {
-  if (pathname === '/') {
+async function servePage(response, pathname, review) {
+  if (review === pilot && pathname === '/') {
     send(response, 302, 'text/plain', '', { Location: pilot.page });
     return;
   }
-  const asset = assets.get(pathname);
+  const mockPage = review === pilot && pathname === pilot.page;
+  const asset = mockPage ? ['../pages/cx.html', 'text/html'] : assets.get(pathname);
   if (!asset) throw new HttpError(404, 'Page not found.');
   const [path, type] = asset;
   let content = await readFile(new URL(path, import.meta.url), 'utf8');
-  if (pathname === pilot.page) {
-    content = injectReviewWidget(content, pilot);
+  if (mockPage) {
+    content = injectReviewWidget(content, review);
+  } else if (pathname === '/__review/inbox') {
+    // Scope validation restricts these values to HTML-attribute-safe characters.
+    content = content.replaceAll('__REVIEW_PROJECT__', review.project).replaceAll('__REVIEW_PAGE__', review.page);
   }
   send(response, 200, type, content);
 }
 
-async function handleRequest(request, response, store, harnessDigest, expectedOrigin) {
+async function handleRequest(request, response, store, harnessDigest, { review, expectedOrigin }) {
+  if (request.method === 'GET' && request.url === health) {
+    sendJson(response, 200, { status: 'ok' });
+    return;
+  }
   const origin = requestOrigin(request, expectedOrigin);
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new HttpError(400, 'Invalid request path.');
@@ -157,14 +179,14 @@ async function handleRequest(request, response, store, harnessDigest, expectedOr
   const method = request.method;
 
   if (method === 'GET' && !pathname.startsWith(`${api}/`)) {
-    await servePage(response, pathname);
+    await servePage(response, pathname, review);
     return;
   }
 
   if (pathname.startsWith(`${api}/harness/`)) {
     authenticateHarness(request, harnessDigest);
     if (method === 'GET' && pathname === `${api}/harness/ready`) {
-      sendJson(response, 200, { comments: store.ready() });
+      sendJson(response, 200, { comments: store.ready(review) });
       return;
     }
     if (method === 'POST' && pathname === `${api}/harness/proposal`) {
@@ -173,7 +195,7 @@ async function handleRequest(request, response, store, harnessDigest, expectedOr
         throw new HttpError(400, 'Include the updatedAt value from the harness queue.');
       }
       const comment = store.recordProposal(
-        scope(data.project, data.page), id(data.id), data.expectedUpdatedAt, proposalFor(data),
+        scope(review, data.project, data.page), id(data.id), data.expectedUpdatedAt, proposalFor(data),
       );
       sendJson(response, 200, { comment });
       return;
@@ -188,8 +210,9 @@ async function handleRequest(request, response, store, harnessDigest, expectedOr
   }
   if (method === 'GET' && pathname === `${api}/comments`) {
     identity(store, token);
-    const selection = scope(searchParams.get('project'), searchParams.get('page'), { optionalPage: true });
-    sendJson(response, 200, { comments: store.list(selection) });
+    const page = searchParams.get('page');
+    const selection = scope(review, searchParams.get('project'), page, { optionalPage: true });
+    sendJson(response, 200, { comments: store.list(selection, { newestFirst: page === null }) });
     return;
   }
 
@@ -210,31 +233,31 @@ async function handleRequest(request, response, store, harnessDigest, expectedOr
   }
   if (pathname === `${api}/comments`) {
     const user = identity(store, token);
-    const selection = scope(searchParams.get('project'), searchParams.get('page'));
-    const operation = commentOperation(await readJson(request));
+    const selection = scope(review, searchParams.get('project'), searchParams.get('page'));
+    const operation = commentOperation(review, await readJson(request));
     sendJson(response, 200, { comments: store.mutate(selection, operation, user) });
     return;
   }
   if (pathname === `${api}/ready`) {
     identity(store, token, 'reviewer');
     const data = await readJson(request);
-    const comment = store.markReady(scope(data.project, data.page), id(data.id));
+    const comment = store.markReady(scope(review, data.project, data.page), id(data.id));
     sendJson(response, 200, { comment });
     return;
   }
   throw new HttpError(404, 'Review route not found.');
 }
 
-export function createReviewServer({ dbPath = databasePath(), harnessToken = process.env.REVIEW_HARNESS_TOKEN,
-  origin = process.env.REVIEW_ORIGIN } = {}) {
+export function createReviewServer({ environment = process.env, dbPath = databasePath(environment),
+  harnessToken = environment.REVIEW_HARNESS_TOKEN, origin = environment.REVIEW_ORIGIN } = {}) {
   if (harnessToken && !/^[^\s]{32,256}$/.test(harnessToken)) {
     throw new Error('Use 32–256 non-whitespace characters for REVIEW_HARNESS_TOKEN.');
   }
-  const expectedOrigin = configuredOrigin(origin);
+  const settings = reviewSettings(environment, origin);
   const store = new ReviewStore(dbPath);
   const harnessDigest = harnessToken ? digest(harnessToken) : null;
   const server = createServer((request, response) => {
-    handleRequest(request, response, store, harnessDigest, expectedOrigin).catch((error) => {
+    handleRequest(request, response, store, harnessDigest, settings).catch((error) => {
       if (!response.headersSent && !response.destroyed) {
         const known = error instanceof HttpError;
         if (!known) console.error('Review request failed', error.code ?? error.name);
@@ -247,12 +270,13 @@ export function createReviewServer({ dbPath = databasePath(), harnessToken = pro
 }
 
 function run(args) {
-  const publicOrigin = configuredOrigin(process.env.REVIEW_ORIGIN)?.origin;
+  const { review, expectedOrigin, bind } = reviewSettings(process.env);
+  const publicOrigin = expectedOrigin?.origin;
   const port = Number(process.env.REVIEW_PORT ?? 4178);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid REVIEW_PORT.');
   if (args[0] === 'invite' && (args.length === 2 || args.length === 3)) {
     if (!publicOrigin && !port) throw new Error('Set a fixed REVIEW_PORT when issuing an invitation.');
-    const store = new ReviewStore(databasePath());
+    const store = new ReviewStore(databasePath(process.env));
     try {
       const token = store.issueInvite(args[1], args[2]);
       const origin = publicOrigin ?? `http://127.0.0.1:${port}`;
@@ -268,9 +292,9 @@ function run(args) {
     console.error('Could not start the review server', error.code ?? error.name);
     process.exitCode = 1;
   });
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, bind, () => {
     const origin = publicOrigin ?? `http://127.0.0.1:${server.address().port}`;
-    console.log(`Review pilot available at ${origin}/cx`);
+    console.log(`Review pilot available at ${origin}${review.page}`);
   });
 }
 

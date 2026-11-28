@@ -5,6 +5,41 @@ export const pilot = Object.freeze({
   revision: 'mock-cx-v1',
 });
 
+const reviewFields = {
+  project: 'REVIEW_PROJECT',
+  page: 'REVIEW_PAGE',
+  screen: 'REVIEW_SCREEN',
+  revision: 'REVIEW_REVISION',
+};
+
+export function isReviewPage(page) {
+  if (typeof page !== 'string' || page.length > 512 ||
+      !/^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/.test(page)) return false;
+  const segments = page.split('/');
+  return segments[1] !== '__review' && !segments.some((segment) => segment === '.' || segment === '..');
+}
+
+export function configuredReview(environment) {
+  const fields = Object.entries(reviewFields);
+  if (fields.every(([, name]) => environment[name] === undefined)) return pilot;
+  if (fields.some(([, name]) => typeof environment[name] !== 'string' || !environment[name])) {
+    throw new Error('Set REVIEW_PROJECT, REVIEW_PAGE, REVIEW_SCREEN, and REVIEW_REVISION together.');
+  }
+
+  const review = Object.fromEntries(fields.map(([field, name]) => [field, environment[name]]));
+  const slug = /^[a-z][a-z0-9-]{0,63}$/;
+  if (!slug.test(review.project) || !slug.test(review.screen)) {
+    throw new Error('REVIEW_PROJECT and REVIEW_SCREEN must be lowercase slugs.');
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(review.revision)) {
+    throw new Error('REVIEW_REVISION must identify the deployed build.');
+  }
+  if (!isReviewPage(review.page)) {
+    throw new Error('REVIEW_PAGE must be an exact preview pathname outside /__review.');
+  }
+  return Object.freeze(review);
+}
+
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -34,11 +69,11 @@ export function id(value) {
   return value;
 }
 
-export function scope(project, page, { optionalPage = false } = {}) {
-  if (project !== pilot.project || (page !== pilot.page && !(optionalPage && page === null))) {
+export function scope(review, project, page, { optionalPage = false } = {}) {
+  if (project !== review.project || (page !== review.page && !(optionalPage && page === null))) {
     throw new HttpError(404, 'Review page not found.');
   }
-  return { project, page };
+  return { project, page: review.page };
 }
 
 function captureAnchor(input, commentId) {
@@ -62,8 +97,8 @@ function captureAnchor(input, commentId) {
   return { id: commentId, selector, xpath, tagName, reviewId };
 }
 
-export function commentOperation(body) {
-  if (body.screen !== pilot.screen || body.revision !== pilot.revision) {
+export function commentOperation(review, body) {
+  if (body.screen !== review.screen || body.revision !== review.revision) {
     throw new HttpError(400, 'Unknown review screen or revision.');
   }
   const operation = record(body.operation);
@@ -76,8 +111,8 @@ export function commentOperation(body) {
         id: commentId,
         text: boundedText(comment.text, 'Feedback', 4000),
         metadata: captureAnchor(comment.metadata, commentId),
-        screen: pilot.screen,
-        revision: pilot.revision,
+        screen: review.screen,
+        revision: review.revision,
       };
     }
     case 'edit':
