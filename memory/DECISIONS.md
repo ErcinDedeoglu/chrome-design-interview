@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Remember the pilot browser
+
+- **Scope** Current feedback origin and browser session. Evidence is in the [daily record](daily/2026-11-28.md).
+- **Choice** Use a host-only 365-day session. Renew a valid session when the browser returns at least 30 days after sign-in or renewal. Keep invite expiration and sign-out revocation.
+- **Reason** A browser that comes back after a month should still have access. Shared preview sign-in needs a central identity and enrolled origins so sibling sandbox hosts can't receive the remembered credential.
+- **Authority** The user said “it should be permanent for the browser.”
+
 ## 2026-11-28 — Send typed element anchors from the review widget
 
 - **Scope** Review widget comment requests. Checkout evidence is in the [daily record](daily/2026-11-28.md).

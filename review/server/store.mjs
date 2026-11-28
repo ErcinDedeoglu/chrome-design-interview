@@ -5,7 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { emailAddress, HttpError } from './validation.mjs';
 
 const inviteLifetime = 30 * 60 * 1000;
-const sessionLifetime = 14 * 24 * 60 * 60 * 1000;
+const day = 24 * 60 * 60 * 1000;
+const sessionLifetime = 365 * day;
+const sessionRenewInterval = 30 * day;
 const newToken = () => randomBytes(32).toString('base64url');
 const validToken = (token) => typeof token === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(token);
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
@@ -139,13 +141,31 @@ export class ReviewStore {
     });
   }
 
-  identity(token) {
+  session(token, { renew = false } = {}) {
     if (!validToken(token)) return null;
-    return this.db.prepare(`
-      SELECT users.id, users.name, users.role
+    const now = this.now();
+    const hash = tokenHash(token);
+    const find = this.db.prepare(`
+      SELECT users.id, users.name, users.role, sessions.expires_at
       FROM sessions JOIN users ON users.id = sessions.user_id
       WHERE sessions.token_hash = ? AND sessions.expires_at > ?
-    `).get(tokenHash(token), this.now()) ?? null;
+    `);
+    let current = find.get(hash, now);
+    const renewBy = now + sessionLifetime - sessionRenewInterval;
+    if (renew && current && current.expires_at <= renewBy) {
+      this.db.prepare(`
+        UPDATE sessions SET expires_at = ?
+        WHERE token_hash = ? AND expires_at > ? AND expires_at <= ?
+      `).run(now + sessionLifetime, hash, now, renewBy);
+      current = find.get(hash, now);
+    }
+    if (!current) return null;
+    const { expires_at, ...user } = current;
+    return { user, maxAge: Math.ceil((expires_at - now) / 1000) };
+  }
+
+  identity(token) {
+    return this.session(token)?.user ?? null;
   }
 
   signOut(token) {

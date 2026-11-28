@@ -25,9 +25,13 @@ node review/server/main.mjs invite reviewer@example.test reviewer
 
 Each command prints a sign-in link valid for one use within 30 minutes. Share
 it privately with the intended recipient. A newly issued link for the same
-work email restores the same account in another browser. This pilot uses
-operator-issued invitations. A shared DBS rollout would use the approved
-work identity provider and audience.
+work email restores the same account in another browser.
+
+The pilot remembers a browser profile for 365 days. When you return 30 or
+more days after sign-in or the last renewal, the session renews for another
+365 days. Sign-out revokes the session. The session cookie is scoped to the
+feedback host. A shared DBS rollout would use the approved work identity
+provider and audience.
 
 The preview is at `http://127.0.0.1:4178/cx` and the inbox is at
 `http://127.0.0.1:4178/__review/inbox`. The preview contains synthetic data.

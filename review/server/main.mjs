@@ -205,7 +205,10 @@ async function handleRequest(request, response, store, harnessDigest, { review, 
 
   const token = getSession(request);
   if (method === 'GET' && pathname === `${api}/session`) {
-    sendJson(response, 200, { user: identity(store, token) });
+    const session = store.session(token, { renew: true });
+    if (!session) throw new HttpError(401, 'Sign in to the review pilot.');
+    const cookie = sessionCookie(token, session.maxAge, Boolean(expectedOrigin));
+    sendJson(response, 200, { user: session.user }, { 'Set-Cookie': cookie });
     return;
   }
   if (method === 'GET' && pathname === `${api}/comments`) {

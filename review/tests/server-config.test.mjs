@@ -20,6 +20,7 @@ const environment = {
   REVIEW_BIND: '0.0.0.0',
 };
 const api = '/__review/api';
+const day = 24 * 60 * 60 * 1000;
 
 async function listen(server, t) {
   server.listen(0, '127.0.0.1');
@@ -74,6 +75,56 @@ test('local mode still serves the built-in preview and inbox', async (t) => {
   assert.match((await call(port, '/cx')).text, /data-project="cx-mock"/);
   const inbox = await call(port, '/__review/inbox');
   assert.match(inbox.text, /data-review-project="cx-mock" data-review-page="\/cx"/);
+});
+
+test('a remembered browser session rolls forward while invites still expire and redeem once', (t) => {
+  let now = Date.UTC(2026, 10, 28);
+  const store = new ReviewStore(':memory:', () => now);
+  t.after(() => store.close());
+
+  const invite = store.issueInvite('designer@example.test');
+  const { session, user: invitedUser, maxAge } = store.redeemInvite(invite);
+  const user = { ...invitedUser };
+  assert.equal(maxAge, 365 * day / 1000);
+  assert.throws(() => store.redeemInvite(invite), { status: 401 });
+
+  now += 29 * day;
+  assert.deepEqual(store.session(session, { renew: true }), { user, maxAge: 336 * day / 1000 });
+  now += day;
+  assert.deepEqual(store.session(session, { renew: true }), { user, maxAge });
+  now += 364 * day;
+  assert.deepEqual(store.identity(session), user);
+  now += day;
+  assert.equal(store.session(session, { renew: true }), null);
+
+  const expiredInvite = store.issueInvite('designer@example.test');
+  now += 30 * 60 * 1000;
+  assert.throws(() => store.redeemInvite(expiredInvite), { status: 401 });
+});
+
+test('HTTPS session checks extend a still-valid short cookie and sign-out revokes it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-session-'));
+  const dbPath = join(dir, 'review.sqlite');
+  const initialTime = Date.now() - (365 - 14) * day;
+  const store = new ReviewStore(dbPath, () => initialTime);
+  const { session, user } = store.redeemInvite(store.issueInvite('designer@example.test'));
+  store.close();
+
+  const port = await listen(createReviewServer({ dbPath, environment }), t);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cookie = `uxfb_review_session=${session}`;
+  const headers = { Host: 'review.example.test', Origin: origin, Cookie: cookie };
+  const active = await call(port, `${api}/session`, { headers });
+  assert.equal(active.status, 200);
+  assert.deepEqual(JSON.parse(active.text), { user: { ...user } });
+  assert.deepEqual(active.headers['set-cookie'], [
+    `${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000; Secure`,
+  ]);
+
+  const signedOut = await call(port, `${api}/sign-out`, { headers, body: {} });
+  assert.equal(signedOut.status, 200);
+  assert.match(signedOut.headers['set-cookie'][0], /Max-Age=0/);
+  assert.equal((await call(port, `${api}/session`, { headers })).status, 401);
 });
 
 test('structured CSS and XPath steps preserve stored anchors and reject invalid steps', () => {
