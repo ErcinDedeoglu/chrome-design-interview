@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Send typed element anchors from the review widget
+
+- **Scope** Review widget comment requests. Checkout evidence is in the [daily record](daily/2026-11-28.md).
+- **Choice** Send structured element names and positions. Reconstruct CSS and XPath after server validation so existing records, harness consumers, and legacy clients continue to work.
+- **Reason** The sandbox gateway rejected valid nested locator strings in a comment request. Typed steps keep the request limited to the locator syntax the server supports.
+- **Authority** The user requested a working sandbox pilot. Integration and deployment evidence are recorded separately from this choice.
+
 ## 2026-11-28 — Isolate the sandbox review release
 
 - **Scope** Pilot hosting and generated application artifacts. Checkout evidence is in the [daily record](daily/2026-11-28.md).

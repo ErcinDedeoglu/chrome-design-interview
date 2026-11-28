@@ -83,6 +83,29 @@
     return { ...anchor, reviewId: null };
   }
 
+  function wireOperation(operation) {
+    if (operation.kind !== 'add') return operation;
+    const { id, text, metadata } = operation.comment;
+    const { selector, xpath, tagName, reviewId } = metadata;
+    const selectorSteps = reviewId ? [] : selector.split(' > ').map((segment) => {
+      const step = /^([A-Za-z][A-Za-z0-9_-]*)(?::nth-of-type\(([1-9][0-9]*)\))?$/.exec(segment);
+      if (!step) throw new Error('This element has an unsupported CSS anchor.');
+      const [, name, index] = step;
+      return { tagName: name, index: index ? Number(index) : undefined };
+    });
+    if (!xpath.startsWith('/')) throw new Error('This element has an unsupported XPath anchor.');
+    const xpathSteps = xpath.slice(1).split('/').map((segment) => {
+      const step = /^(?:([A-Za-z][A-Za-z0-9_-]*)|\*\[local-name\(\)="([A-Za-z][A-Za-z0-9_-]*)"\])(?:\[([1-9][0-9]*)\])?$/.exec(segment);
+      if (!step) throw new Error('This element has an unsupported XPath anchor.');
+      const [, name, localName, index] = step;
+      return { tagName: name ?? localName, index: index ? Number(index) : undefined, useLocalName: localName ? true : undefined };
+    });
+    return {
+      kind: 'add',
+      comment: { id, text, metadata: { id: metadata.id, tagName, reviewId, selectorSteps, xpathSteps } },
+    };
+  }
+
   function resolve(comment, findUnique) {
     const anchor = comment.metadata;
     if (!allowsPage() || comment.page !== page || comment.screen !== screen) return null;
@@ -166,7 +189,7 @@
           const pending = pendingMutation.then(() => readComments(pathname, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ operation, screen, revision }),
+            body: JSON.stringify({ operation: wireOperation(operation), screen, revision }),
           }));
           pendingMutation = pending.catch(() => {});
           return pending;

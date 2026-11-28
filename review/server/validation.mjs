@@ -76,18 +76,56 @@ export function scope(review, project, page, { optionalPage = false } = {}) {
   return { project, page: review.page };
 }
 
+function anchorSteps(value, { xpath = false, allowEmpty = false } = {}) {
+  if (!Array.isArray(value) || value.length > 256 || (!allowEmpty && value.length === 0)) {
+    throw new HttpError(400, 'Invalid element anchor steps.');
+  }
+  return value.map((input) => {
+    const step = record(input);
+    const { tagName, index, useLocalName } = step;
+    if (Object.keys(step).some((key) => key !== 'tagName' && key !== 'index' && !(xpath && key === 'useLocalName')) ||
+        typeof tagName !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(tagName) ||
+        (index !== undefined && (!Number.isSafeInteger(index) || index < 1)) ||
+        (useLocalName !== undefined && typeof useLocalName !== 'boolean')) {
+      throw new HttpError(400, 'Invalid element anchor step.');
+    }
+    if (!xpath) return index === undefined ? tagName : `${tagName}:nth-of-type(${index})`;
+    const name = useLocalName ? `*[local-name()="${tagName}"]` : tagName;
+    return index === undefined ? name : `${name}[${index}]`;
+  });
+}
+
+function structuredAnchor(candidate, reviewId) {
+  if ('selector' in candidate || 'xpath' in candidate) {
+    throw new HttpError(400, 'Send one element anchor format.');
+  }
+  const selector = anchorSteps(candidate.selectorSteps, { allowEmpty: reviewId !== null });
+  if (reviewId !== null && selector.length > 0) {
+    throw new HttpError(400, 'A stable review ID cannot include CSS anchor steps.');
+  }
+  const xpath = anchorSteps(candidate.xpathSteps, { xpath: true });
+  return {
+    selector: reviewId === null ? selector.join(' > ') : `[data-review-id="${reviewId}"]`,
+    xpath: '/' + xpath.join('/'),
+  };
+}
+
 function captureAnchor(input, commentId) {
   const candidate = record(input);
-  const selector = boundedText(candidate.selector, 'CSS selector', 512);
-  const xpath = boundedText(candidate.xpath, 'XPath', 512);
   const tagName = boundedText(candidate.tagName, 'Element tag', 64);
   const reviewId = candidate.reviewId ?? null;
+  if (reviewId !== null && (typeof reviewId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(reviewId))) {
+    throw new HttpError(400, 'Invalid element review ID.');
+  }
+  const paths = 'selectorSteps' in candidate || 'xpathSteps' in candidate
+    ? structuredAnchor(candidate, reviewId) : candidate;
+  const selector = boundedText(paths.selector, 'CSS selector', 512);
+  const xpath = boundedText(paths.xpath, 'XPath', 512);
   const structural = /^[A-Za-z][A-Za-z0-9_-]*(?::nth-of-type\([1-9][0-9]*\))?$/;
   const xpathStep = /^(?:[A-Za-z][A-Za-z0-9_-]*|\*\[local-name\(\)="[A-Za-z][A-Za-z0-9_-]*"\])(?:\[[1-9][0-9]*\])?$/;
   const validSelector = reviewId === null
     ? selector.split(' > ').every((step) => structural.test(step))
-    : typeof reviewId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(reviewId) &&
-      selector === `[data-review-id="${reviewId}"]`;
+    : selector === `[data-review-id="${reviewId}"]`;
   if (id(candidate.id) !== commentId ||
       !validSelector || !xpath.startsWith('/') ||
       !xpath.slice(1).split('/').every((step) => xpathStep.test(step)) ||

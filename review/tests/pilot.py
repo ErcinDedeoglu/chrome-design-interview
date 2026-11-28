@@ -220,6 +220,10 @@ def run_browser_flow(playwright, environment, base, harness_token):
         assert designer.evaluate("window.transferClicks") == 0
         request_text = saved_request.value.post_data
         assert "synthetic-private-" not in request_text
+        wire_anchor = json.loads(request_text)["operation"]["comment"]["metadata"]
+        assert set(wire_anchor) == {"id", "tagName", "reviewId", "selectorSteps", "xpathSteps"}
+        assert wire_anchor["reviewId"] == "transfer-action" and wire_anchor["selectorSteps"] == []
+        assert wire_anchor["xpathSteps"][-1]["tagName"] == "a"
         stored = browser_request(designer, COMMENTS_API)["data"]["comments"][0]
         assert stored["text"] == COMMENT
         assert stored["screen"] == "cx-home" and stored["revision"] == "mock-cx-v1"

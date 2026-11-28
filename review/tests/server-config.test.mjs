@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createReviewServer } from '../server/main.mjs';
 import { ReviewStore } from '../server/store.mjs';
-import { configuredReview } from '../server/validation.mjs';
+import { commentOperation, configuredReview } from '../server/validation.mjs';
 
 const origin = 'https://review.example.test';
 const context = { project: 'ex-pilot', page: '/payments/direct-debit', screen: 'direct-debit', revision: '395bd24' };
@@ -74,6 +74,36 @@ test('local mode still serves the built-in preview and inbox', async (t) => {
   assert.match((await call(port, '/cx')).text, /data-project="cx-mock"/);
   const inbox = await call(port, '/__review/inbox');
   assert.match(inbox.text, /data-review-project="cx-mock" data-review-page="\/cx"/);
+});
+
+test('structured CSS and XPath steps preserve stored anchors and reject invalid steps', () => {
+  const selectorSteps = [{ tagName: 'html' }, { tagName: 'body' }, { tagName: 'svg', index: 2 }];
+  const xpathSteps = [{ tagName: 'html' }, { tagName: 'body' }, { tagName: 'svg', index: 2, useLocalName: true }];
+  const anchor = { id: 'note', tagName: 'svg', reviewId: null };
+  const decode = (metadata) => commentOperation(context, {
+    screen: context.screen, revision: context.revision,
+    operation: { kind: 'add', comment: { id: 'note', text: 'SVG feedback', metadata } },
+  }).metadata;
+  const structured = { ...anchor, selectorSteps, xpathSteps };
+  const legacy = { ...anchor, selector: 'html > body > svg:nth-of-type(2)', xpath: '/html/body/*[local-name()="svg"][2]' };
+  assert.deepEqual(decode(structured), legacy);
+  assert.deepEqual(decode(legacy), legacy);
+  assert.deepEqual(decode({ ...structured, reviewId: 'marker', selectorSteps: [] }), {
+    ...legacy, reviewId: 'marker', selector: '[data-review-id="marker"]',
+  });
+  for (const invalid of [
+    { ...structured, selector: legacy.selector },
+    { ...structured, xpathSteps: [] },
+    { ...structured, selectorSteps: [{ tagName: 'div > span' }] },
+    { ...structured, selectorSteps: [{ tagName: 'div', index: 0 }] },
+    { ...structured, selectorSteps: [{ tagName: 'div', index: '2' }] },
+    { ...structured, selectorSteps: [{ tagName: 'div', useLocalName: true }] },
+    { ...structured, xpathSteps: [{ tagName: 'body', useLocalName: 'true' }] },
+    { ...structured, reviewId: 'marker' },
+    { ...structured, reviewId: 'marker"]', selectorSteps: [] },
+  ]) {
+    assert.throws(() => decode(invalid), { status: 400 });
+  }
 });
 
 test('HTTPS pilot probes health and confines inbox, mutations, and the harness to its approved screen', async (t) => {
