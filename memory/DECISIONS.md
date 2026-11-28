@@ -6,6 +6,13 @@ choices belong in the mapped sidecar DECISIONS.md; link shared decisions here.
 Each choice includes checkout context or a precise daily-session citation, scope,
 and separate integration status. Experimental choices are not trunk architecture.
 
+## 2026-11-28 — Demo access and locator validation
+
+- **Scope** Chrome extension. Checkout evidence is in the [daily log](daily/2026-11-28.md).
+- **Access** Loopback demos open automatically. A hosted demo requires the designer to grant Chrome access for its scheme and host. This implements the goal's demo-only scope while supporting multiple hosted demos.
+- **Identity** A positional match needs a unique corroborating fingerprint. Export uses current locators for validated elements and preserves the note and captured metadata when the element is unavailable.
+- **Authority** Demo-only and element-precise outcomes in the [goal](../goals/GOAL-20261015-2208-UXFEEDBACK.md).
+
 ## 2026-10-20 — A comment click anchors to the element under the pointer
 
 - **Scope:** chrome-extension capture targeting (click, hover chip, hover preview). Checkout-scoped. Integration: unknown. Deployment: unknown.

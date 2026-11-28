@@ -10,11 +10,27 @@
     "downloads"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://localhost/*",
+    "https://localhost/*",
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*",
+    "http://[::1]/*",
+    "https://[::1]/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "http://localhost/*",
+        "https://localhost/*",
+        "http://127.0.0.1/*",
+        "https://127.0.0.1/*",
+        "http://[::1]/*",
+        "https://[::1]/*"
+      ],
       "js": ["scripts/content.js"],
       "css": ["styles/content.css"],
       "run_at": "document_idle"
@@ -26,11 +42,5 @@
   "background": {
     "service_worker": "scripts/background.js",
     "type": "module"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["popup/popup.html", "popup/popup.js", "styles/content.css"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }

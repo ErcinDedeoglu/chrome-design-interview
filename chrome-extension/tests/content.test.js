@@ -30,6 +30,8 @@ function makeAttrMap() {
 
 class ClassList {
   constructor(el) { this.el = el; this.set = new Set(); }
+  get length() { return this.set.size; }
+  [Symbol.iterator]() { return this.set[Symbol.iterator](); }
   add(...c) { c.forEach((x) => this.set.add(x)); }
   remove(...c) { c.forEach((x) => this.set.delete(x)); }
   contains(c) { return this.set.has(c); }
@@ -119,6 +121,12 @@ class Element {
     this._html = html;
   }
   scrollIntoView() { this.scrolledIntoView = true; }
+  focus() { doc.activeElement = this; }
+  blur() { if (doc.activeElement === this) doc.activeElement = null; }
+  select() {
+    this.selectionStart = 0;
+    this.selectionEnd = String(this.value || '').length;
+  }
   getBoundingClientRect() {
     return {
       x: 10, y: 20, width: 100, height: 40,
@@ -196,7 +204,8 @@ class Element {
     const walk = (node) => {
       for (const c of node.children) {
         const hit = s.startsWith('#') ? c.id === s.slice(1)
-          : s.startsWith('.') ? c.classList.contains(s.slice(1)) : false;
+          : s.startsWith('.') ? c.classList.contains(s.slice(1))
+            : c.tagName.toLowerCase() === s;
         if (hit) out.push(c);
         walk(c);
       }
@@ -233,16 +242,8 @@ const doc = {
     return walk(documentElement);
   },
   querySelectorAll(sel) {
-    const clsMatch = /^\.([\w-]+)$/.exec(sel);
-    const out = [];
-    const walk = (node) => {
-      for (const c of node.children) {
-        if (clsMatch && c.classList.contains(clsMatch[1])) out.push(c);
-        walk(c);
-      }
-    };
-    walk(documentElement);
-    return out;
+    const descendants = documentElement.querySelectorAll(sel);
+    return sel === 'html' ? [documentElement, ...descendants] : descendants;
   },
   evaluate() { return { singleNodeValue: null }; },
   addEventListener: (type, fn) => documentElement.addEventListener(type, fn),
@@ -260,6 +261,29 @@ Element.prototype.appendChild = function (child) {
 // ── Environment ─────────────────────────────────────────────────────
 
 const storage = {};
+const workerStorage = {};
+let workerWriteError;
+const storageSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'comment-storage.js'), 'utf8');
+const storageWorker = vm.runInNewContext(
+  storageSource.replace('export function mutateComments', 'function mutateComments') +
+    '\n({ applyCommentOperation, mutateComments });',
+  { URL, chrome: { storage: { local: {
+    async get(key) { return { [key]: structuredClone(workerStorage[key]) }; },
+    async set(items) {
+      if (workerWriteError) throw workerWriteError;
+      Object.assign(workerStorage, structuredClone(items));
+    },
+  } } } },
+);
+let storageChangeHandler;
+function setStorage(items) {
+  const changes = {};
+  for (const [key, value] of Object.entries(items)) {
+    changes[key] = { oldValue: storage[key], newValue: structuredClone(value) };
+    storage[key] = structuredClone(value);
+  }
+  if (storageChangeHandler) storageChangeHandler(changes, 'local');
+}
 // ── Document lifecycle ──────────────────────────────────────────────
 //
 // Navigating or reloading gives a brand-new document with no leftover
@@ -295,14 +319,29 @@ const sandbox = {
     runtime: {
       onMessage: { addListener: (fn) => { messageHandler = fn; } },
       lastError: null,
-      sendMessage: () => {},
+      sendMessage(message, callback) {
+        if (message.type !== 'MUTATE_COMMENTS') return;
+        const { origin, pathname } = sandbox.window.location;
+        const key = 'ux_feedback_comments:' + origin + pathname;
+        const stored = structuredClone(storage[key] || []);
+        let updated;
+        try {
+          updated = storageWorker.applyCommentOperation(stored, message.operation);
+        } catch (error) {
+          callback({ success: false, error: error.message });
+          return;
+        }
+        if (updated !== stored) setStorage({ [key]: updated });
+        callback({ success: true });
+      },
     },
     storage: {
       local: {
-        get(keys, cb) { cb(keys ? { [keys]: storage[keys] } : { ...storage }); },
-        set(obj, cb) { Object.assign(storage, obj); cb && cb(); },
+        get(keys, cb) { cb(keys ? { [keys]: structuredClone(storage[keys]) } : structuredClone(storage)); },
+        set(obj, cb) { setStorage(obj); if (cb) cb(); },
         remove(key, cb) { delete storage[key]; cb && cb(); },
       },
+      onChanged: { addListener(handler) { storageChangeHandler = handler; } },
     },
   },
 };
@@ -380,6 +419,7 @@ function reloadPage(title) {
   newDocument();
   doc.title = title || 'Demo Checkout';
   buildPage();
+  vm.runInContext('delete globalThis.uxfbInitialized', sandbox);
   vm.runInContext(code, sandbox, { filename: 'content.js (loaded)' });
 }
 
@@ -471,6 +511,9 @@ console.log('T2 — toggle mode (AC-2)');
   check('site navigation callback never fires', page.siteClicks() === 0,
     'the page\'s own click handler ran despite interception');
   check('comment editor opens near the target', doc.getElementById('uxfb-editor') !== null);
+  check('the textarea is focused so typing works immediately',
+    doc.activeElement === doc.getElementById('uxfb-editor-text'),
+    'activeElement: ' + (doc.activeElement && doc.activeElement.id));
 }
 
 console.log('\nT3 — metadata capture');
@@ -588,12 +631,7 @@ console.log('\nT4 — unresolvable selector surfaces a visible failure');
   openEditorOn(page.heading);
   saveEditor('Will lose its anchor');
 
-  const { comments } = send({ type: 'GET_COMMENTS' });
-  // Simulate the demo site being redeployed so the saved selector no longer
-  // resolves — the designer must be told, not left guessing.
-  comments[0].metadata.selector = '#does-not-exist-anymore';
-  comments[0].metadata.xpath = '/html[1]/body[1]/nope[99]';
-  comments[0].metadata.attributes = {};
+  page.heading.remove();
 
   // Clicking the group header only collapses it; navigation lives on the row.
   const row = doc.querySelector('.uxfb-row');
@@ -606,6 +644,17 @@ console.log('\nT4 — unresolvable selector surfaces a visible failure');
   check('the notice names the comment that could not be found',
     notice !== null && /#1/.test(notice.textContent || ''),
     notice ? 'notice text: ' + notice.textContent : 'no notice');
+  const exported = send({ type: 'GET_EXPORT_DATA' }).export.comments[0];
+  check('export retains the comment without locators for the missing element',
+    exported.text === 'Will lose its anchor' &&
+    exported.element.selector === '' && exported.element.xpath === '');
+  doc.querySelector('.uxfb-row-edit').dispatch('click');
+  saveEditor('Edited without an anchor');
+  const edited = send({ type: 'GET_COMMENTS' }).comments[0];
+  check('an unavailable comment remains editable with its original capture',
+    edited.metadata.selector === '#checkout-title' &&
+    edited.editHistory[0].oldValue === 'Will lose its anchor' &&
+    edited.text === 'Edited without an anchor');
 }
 
 console.log('\nT5 — export JSON contract (AC-4)');
@@ -664,21 +713,7 @@ console.log('\nT6 — persistence round-trip (AC-3, AC-6)');
 
 console.log('\nT6 — a reload restores this page\'s comments');
 {
-  // Re-run the script against the same storage and a fresh DOM, which is what
-  // a page reload does: no in-memory state carries over, only storage.local.
-  body.children.slice().forEach((c) => {
-    if (!String(c.id || '').startsWith('uxfb')) c.remove();
-  });
-  for (const k of Array.from(registry.keys())) {
-    if (!k.startsWith('uxfb')) registry.delete(k);
-  }
-
-  buildPage();
-  // A real reload gives the page fresh document objects with no listeners.
-  // Clear the old ones so the first script instance cannot keep handling
-  // clicks and writing into its own closure state.
-  documentElement._listeners = {};
-  vm.runInContext(code, sandbox, { filename: 'content.js (reload)' });
+  reloadPage();
   const restored = send({ type: 'GET_COMMENTS' }).comments;
 
   check('the reloaded script really is a new instance (empty in-memory state)',
@@ -703,8 +738,8 @@ console.log('\nAC-1 — the sidebar is present on page load, before any toggle')
   check('sidebar exists without any toggle', sidebar !== null);
   check('sidebar is not hidden', sidebar !== null && sidebar.style.display !== 'none');
   check('mode is off on load', send({ type: 'GET_MODE' }).mode === false);
-  check('no badges are drawn while mode is off',
-    doc.querySelectorAll('.uxfb-badge').length === 0,
+  check('saved badges are available while capture is off',
+    doc.querySelectorAll('.uxfb-badge').length === 1,
     'badges: ' + doc.querySelectorAll('.uxfb-badge').length);
   check('the comment saved earlier is listed in the sidebar on load',
     doc.querySelectorAll('.uxfb-group').length === 1,
@@ -733,8 +768,8 @@ console.log('\nMode state is explicit, not a blind flip');
       return send({ type: 'GET_MODE' }).mode === false
         && sb.style.display === 'none';
     })());
-  check('no badges remain after closing',
-    doc.querySelectorAll('.uxfb-badge').length === 0);
+  check('saved badges remain after closing the sidebar',
+    doc.querySelectorAll('.uxfb-badge').length >= 1);
   check('there is an in-panel way to start commenting',
     doc.getElementById('uxfb-capture-toggle') !== null,
     'without an in-panel toggle the toolbar icon is the only entry point, '
@@ -855,10 +890,10 @@ console.log('\nbackground.js message routing');
     'REQUEST_TOGGLE does not fall back to sender.tab.id');
   check('applyMode reports the underlying error, not just injected:false',
     /error: detail/.test(src));
-  check('per-tab mode state exists in the worker',
-    /const tabModes = new Map\(\)/.test(src));
-  check('mode state is cleared when a tab closes',
-    /onRemoved[\s\S]{0,120}tabModes\.delete/.test(src));
+  check('worker reads mode from the current tab document',
+    /function readMode[\s\S]{0,240}chrome\.tabs\.sendMessage\(tabId, \{ type: 'GET_MODE' \}\)/.test(src));
+  check('worker toggles the current document mode',
+    /function toggleMode[\s\S]{0,160}readMode\(tabId\)[\s\S]{0,100}applyMode\(tabId, !mode\)/.test(src));
 }
 
 console.log('\nHover highlight — the picker shows what you are about to comment on');
@@ -902,6 +937,33 @@ console.log('\nHover highlight — the picker shows what you are about to commen
   send({ type: 'SET_MODE', mode: false });
   check('leaving capture clears the highlight',
     doc.getElementById('uxfb-hover-layer').style.display === 'none');
+}
+
+console.log('\nThe target stays outlined while its comment is written');
+{
+  const page = buildPage();
+  resetComments();
+  enableCapture();
+
+  openEditorOn(page.heading);
+  const layer = doc.getElementById('uxfb-hover-layer');
+  const label = layer && layer.querySelector('#uxfb-hover-label');
+  check('the outline stays on the element once the editor is open',
+    layer !== null && layer.style.display === 'block');
+  check('the label still names the commented element',
+    label !== null && /h1#checkout-title/.test(label.textContent),
+    label ? 'label: ' + label.textContent : 'no label');
+
+  // Wandering over other elements, or into the editor, must not steal it.
+  page.payBtn.dispatch('mousemove');
+  doc.getElementById('uxfb-editor').dispatch('mousemove');
+  check('hovering elsewhere while writing keeps the outline on the target',
+    layer.style.display === 'block' &&
+    /h1#checkout-title/.test(label.textContent),
+    'label: ' + label.textContent);
+
+  saveEditor('Heading is hard to read');
+  check('saving clears the outline again', layer.style.display === 'none');
 }
 
 console.log('\nSeveral comments on one element');
@@ -982,6 +1044,10 @@ console.log('\nCorrecting a comment — a mistaken comment must be fixable');
   check('edit prefills the current text',
     editor.querySelector('#uxfb-editor-text').value === 'mistake',
     'got: ' + JSON.stringify(editor.querySelector('#uxfb-editor-text').value));
+  check('editing selects the prefilled text for quick replacement',
+    doc.activeElement === editor.querySelector('#uxfb-editor-text') &&
+    editor.querySelector('#uxfb-editor-text').selectionStart === 0 &&
+    editor.querySelector('#uxfb-editor-text').selectionEnd === 'mistake'.length);
 
   editor.querySelector('#uxfb-editor-text').value = 'corrected';
   editor.querySelector('#uxfb-editor-save').dispatch('click');
@@ -1225,6 +1291,102 @@ console.log('\nA comment on a container does not steal its children');
   doc.getElementById('uxfb-existing').querySelector('.uxfb-existing-close').dispatch('click');
 }
 
+console.log('\nA second click on a huge element still shows its comments');
+{
+  const page = buildPage();
+  resetComments();
+  enableCapture();
+  // A top-level block: taller than the viewport, center far below the fold.
+  page.main.getBoundingClientRect = () => ({
+    x: 0, y: 0, width: 1200, height: 8000,
+    top: 0, right: 1200, bottom: 8000, left: 0,
+  });
+  addCommentTo(page.main, 'note on a top-level block');
+  page.main.dispatch('click', { clientX: 80, clientY: 120 });
+  const pop = doc.getElementById('uxfb-existing');
+  const top = pop ? parseFloat(pop.style.top) : NaN;
+  const bottom = top + (pop && pop.offsetHeight ? pop.offsetHeight : 180);
+  check('clicking a commented top-level block opens its comments', pop !== null);
+  check('those comments are on screen, not at the block center',
+    pop !== null && top >= 0 && bottom <= sandbox.window.innerHeight,
+    'top=' + top + ' view=' + sandbox.window.innerHeight);
+}
+
+console.log('\nA top-level selector survives body state classes changing');
+{
+  const page = buildPage();
+  resetComments();
+  enableCapture();
+  doc.body.classList.add('vector-below-page-title', 'skin-vector');
+  const box = new Element('div');
+  box.classList.add('mw-page-container');
+  doc.body.appendChild(box);
+  addCommentTo(box, 'note on the page container');
+  const saved = send({ type: 'GET_COMMENTS' }).comments
+    .find((c) => c.text === 'note on the page container');
+  check('the selector does not bake in body state classes',
+    !!saved && saved.metadata.selector.indexOf('vector-below-page-title') === -1,
+    saved ? saved.metadata.selector : 'missing');
+  check('the selector still names the container',
+    !!saved && saved.metadata.selector.indexOf('mw-page-container') !== -1,
+    saved ? saved.metadata.selector : 'missing');
+  void page;
+}
+
+console.log('\nClicking a numbered badge shows its comments');
+{
+  const page = buildPage();
+  resetComments();
+  enableCapture();
+  addCommentTo(page.heading, 'first note on the heading');
+  addCommentTo(page.heading, 'second note on the heading');
+  const badge = doc.querySelectorAll('.uxfb-badge')[0];
+  check('a badge exists for the commented element', !!badge);
+  badge.dispatch('click');
+  const pop = doc.getElementById('uxfb-existing');
+  const rows = pop ? pop.querySelectorAll('.uxfb-existing-row') : [];
+  check('clicking the badge opens the comments popover', pop !== null);
+  check('the popover lists every comment on that element',
+    rows.length === 2 &&
+    rows[0].querySelector('.uxfb-existing-text').textContent === 'first note on the heading',
+    pop ? pop.textContent : 'no popover');
+  check('no editor opens at the same time', doc.getElementById('uxfb-editor') === null);
+}
+
+console.log('\nSidebar buttons — Prev, Done, Next');
+{
+  const page = buildPage();
+  resetComments();
+  enableCapture();
+  addCommentTo(page.heading, 'heading note');
+  addCommentTo(page.payBtn, 'button note');
+
+  const prev = doc.getElementById('uxfb-nav-prev');
+  const done = doc.getElementById('uxfb-mark-done');
+  const next = doc.getElementById('uxfb-nav-next');
+  check('the three buttons replaced the shortcut legend',
+    !!prev && !!done && !!next && !doc.getElementById('uxfb-shortcuts').querySelector('kbd'));
+  check('Done is disabled until a comment is current', done.disabled === true);
+  check('Prev and Next are enabled with comments on the page',
+    prev.disabled === false && next.disabled === false);
+
+  next.dispatch('click');
+  check('Next makes the first comment current', done.disabled === false &&
+    doc.querySelectorAll('.uxfb-row').some((r) => r.classList.contains('active')));
+
+  done.dispatch('click');
+  let list = send({ type: 'GET_COMMENTS' }).comments;
+  check('Done marks the current comment done',
+    list.filter((c) => c.done === true).length === 1,
+    JSON.stringify(list.map((c) => c.done)));
+  check('the button flips to Not done', done.textContent === 'Not done');
+
+  done.dispatch('click');
+  list = send({ type: 'GET_COMMENTS' }).comments;
+  check('clicking again marks it not done',
+    list.filter((c) => c.done === true).length === 0);
+}
+
 console.log('\nMarking comments done');
 {
   const page = buildPage();
@@ -1324,8 +1486,56 @@ console.log('\nEdit history');
     after[0].editHistory.some((h) => h.field === 'text' && h.oldValue === 'Original text'));
 }
 
-// ── Summary ─────────────────────────────────────────────────────────
+// ── Worker storage races ────────────────────────────────────────────
 
-console.log('\n' + '-'.repeat(52));
-console.log('passed: ' + passed + '   failed: ' + failed);
-process.exit(failed === 0 ? 0 : 1);
+async function verifyConcurrentWrites() {
+  const url = 'http://127.0.0.1:8741/parallel';
+  const key = 'ux_feedback_comments:' + url;
+  const tabA = { tab: { id: 1 }, url };
+  const tabB = { tab: { id: 2 }, url };
+  const commit = (sender, operation) => storageWorker.mutateComments({ operation }, sender);
+
+  console.log('\nWorker storage — simultaneous writes from two tabs');
+  const added = await Promise.all([
+    commit(tabA, { kind: 'add', comment: { id: 'a', text: 'first', metadata: { selector: '#a' } } }),
+    commit(tabB, { kind: 'add', comment: { id: 'b', text: 'other tab' } }),
+  ]);
+  check('both concurrent saves persist with distinct comment numbers', added.every((r) => r.success) &&
+    workerStorage[key].map((comment) => comment.id + ':' + comment.number).join(',') === 'a:1,b:2');
+
+  await Promise.all([
+    commit(tabB, { kind: 'edit', id: 'a', text: 'second', at: 'edit-1' }),
+    commit(tabA, { kind: 'edit', id: 'a', text: 'third', at: 'edit-2' }),
+    commit(tabA, { kind: 'delete', id: 'b' }),
+  ]);
+  const [comment] = workerStorage[key];
+  check('both edits record the latest previous text and keep the original anchor',
+    comment.text === 'third' && comment.metadata.selector === '#a' &&
+    comment.editHistory.map((entry) => entry.oldValue).join(',') === 'first,second');
+  check('the simultaneous deletion persists', workerStorage[key].length === 1);
+
+  const rejected = await commit(tabB, { kind: 'edit', id: 'b', text: 'stale edit', at: 'edit-3' });
+  check('editing a deleted comment fails without restoring it',
+    rejected.success === false && workerStorage[key].length === 1);
+
+  const finalEdit = { kind: 'edit', id: 'a', text: 'last edit', at: 'edit-4' };
+  workerWriteError = new Error('Storage quota exceeded');
+  const failedWrite = await commit(tabA, finalEdit);
+  check('a failed write reports the storage error and preserves the previous comment',
+    !failedWrite.success && failedWrite.error === workerWriteError.message &&
+    workerStorage[key][0].text === 'third');
+  workerWriteError = undefined;
+  const retried = await commit(tabA, finalEdit);
+  check('the same page accepts a retry and records exactly one additional edit',
+    retried.success && workerStorage[key][0].text === 'last edit' &&
+    workerStorage[key][0].editHistory.length === 3);
+}
+
+verifyConcurrentWrites().then(() => {
+  console.log('\n' + '-'.repeat(52));
+  console.log('passed: ' + passed + '   failed: ' + failed);
+  process.exit(failed === 0 ? 0 : 1);
+}).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

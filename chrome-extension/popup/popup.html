@@ -20,32 +20,38 @@
     button:hover { background: #f1f3f4; }
     button.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
     button.primary:hover { background: #1557b0; }
-    button.danger { color: #d93025; border-color: #d93025; }
+    button:disabled { cursor: default; opacity: 0.65; }
     .status { padding: 6px 8px; border-radius: 4px; margin: 8px 0; font-weight: 600; }
     .status.on { background: #e6f4ea; color: #1e8e3e; }
     .status.off { background: #fce8e6; color: #d93025; }
     .actions { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+    .actions[hidden] { display: none; }
+    .site-hint { margin: 8px 0; line-height: 1.4; overflow-wrap: anywhere; }
+    #action-status:not(:empty) { margin: 8px 0; }
     .comment-list { max-height: 300px; overflow-y: auto; margin: 8px 0; }
     .comment-item {
       padding: 6px 8px; border: 1px solid #e8eaed; border-radius: 4px;
       margin-bottom: 6px; background: #fff;
     }
-    .comment-item .meta { font-size: 11px; color: #5f6368; }
-    .comment-item .text { margin: 4px 0; }
+    .comment-item .meta { font-size: 11px; color: #5f6368; overflow-wrap: anywhere; }
+    .comment-item .text { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
     .empty { color: #80868b; font-style: italic; padding: 12px 0; text-align: center; }
   </style>
 </head>
 <body>
   <h1>UX Feedback</h1>
-  <div id="status" class="status off">Feedback mode: OFF</div>
-  <div class="actions">
+  <div id="status" class="status" role="status">Checking demo site access…</div>
+  <div id="demo-approval" hidden>
+    <p id="demo-site-hint" class="site-hint"></p>
+    <button id="enable-demo-btn" class="primary">Enable on this demo site</button>
+  </div>
+  <div id="feedback-actions" class="actions" hidden>
     <button id="toggle-btn" class="primary">Toggle Mode</button>
     <button id="export-btn">Export JSON</button>
     <button id="copy-btn">Copy Text</button>
   </div>
-  <div class="comment-list" id="comment-list">
-    <div class="empty">No comments yet. Toggle mode and click an element.</div>
-  </div>
+  <p id="action-status" role="status"></p>
+  <div class="comment-list" id="comment-list"></div>
   <script src="popup.js"></script>
 </body>
 </html>

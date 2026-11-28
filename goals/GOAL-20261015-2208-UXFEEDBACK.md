@@ -119,11 +119,36 @@ n/a
 
 - [x] Every Must AC is [x] with evidence under Evidence
 - [x] Work items that those AC require are [x]
-- [x] Applicable gates pass: `node chrome-extension/tests/content.test.js` (88/0) and `node chrome-extension/tests/browser-ac.js` (26/0) against the genuinely loaded extension; `tooling/agent-kit/check.sh` → agent-kit check passed
+- [x] The headless suite, the unpacked Chrome suite, and the agent-kit gate pass. The current results are recorded in the acceptance recheck below.
 - [x] No secrets in the file or the change
-- [x] Leftovers filed as a later goal file (new stamp; do not reuse this stem) or listed in Out — none; the export filename caveat below is recorded in Risks
+- [x] Remaining work filed as a later goal or listed in Out. No product work carried forward. The browser recheck verifies the download filename under standard Chrome download preferences.
 
-## Evidence
+## Acceptance recheck — 2026-11-28
+
+| Requirement | Current proof |
+| --- | --- |
+| AC-1 and demo-site scope | Chrome for Testing loaded the unpacked manifest and rendered the fixed right sidebar on a loopback demo before capture. A non-loopback fixture had no interface before approval. A separate disposable Chrome run prompted for access to that specific host. Granting it loaded the sidebar immediately and on reload. |
+| AC-2 | The real toolbar popup controls enabled capture. A browser pointer click on the demo link opened a focused editor on screen. The URL and site click handler stayed unchanged. A 2,500 px container reopened its thread in the viewport, and its child opened a separate editor. |
+| AC-3 | Reload restored the saved sidebar row and clickable badge while capture was off. |
+| AC-4 and copy | The toolbar control downloaded a file with the requested `ux-feedback-127.0.0.1-….json` name using Chrome’s standard download preferences. The browser test parsed the page context, captured metadata and history. CSS and XPath each resolved to the clicked link. The Copy Text control supplied both comments and their selectors to the popup clipboard API. |
+| AC-5 | Clicking the sidebar row scrolled an off-screen target to the center and flashed a blue outline. The original outline was restored. |
+| AC-6 | A new Chrome process using the same profile restored the UI-created comment, its edit history, sidebar row, and badge. |
+| Edit and delete | Editing preserved the anchor, ID, and creation time. The recorded edit included both text values and the timestamp. Confirming deletion removed the selected row and badge. Concurrent changes, quota failure, and retry are covered in the headless suite. |
+| Target identity across changes | Reloads with a reused ID and a changed link label or destination left the original comment and capture metadata available. The sidebar marked the element unavailable and the export returned empty CSS and XPath strings. |
+| Local-only operation | The manifest grants automatic host access to loopback only. Hosted demo access uses optional Chrome host permissions. The service worker writes comments to local extension storage and downloads JSON through Chrome. |
+
+The full runner passed six syntax checks, the manifest parse, 191 headless
+assertions, and 46 browser assertions. The automated toolbar-to-download flow
+took 2,905 ms. A separate read of the 5,470-byte download confirmed two comments,
+`page.url`, `#nav-link`, `/html/body/p/a`, 16 computed styles, a viewport rect,
+and edit history. The agent-kit check passed.
+
+The browser run drives the actual popup document while keeping the reviewed tab
+active. It measures the automated toolbar-to-download workflow and captures the
+text supplied to the clipboard API. Designer writing time and the system clipboard
+are outside that measurement.
+
+## Original acceptance evidence — 2026-10-16
 
 | AC | Result | Proof |
 | --- | --- | --- |
@@ -134,7 +159,7 @@ n/a
 | AC-5 | **pass — real loaded extension** | Sidebar item clicked: `outline:"rgb(66, 133, 244) solid 3px"`, `outlineOffset:"2px"` on the anchored element, restored to `""` after ~2 s (temporary flash). Centring and scrolling were measured separately on a taller page: `scrollY 0 → 1063`, `centreDelta:0`. |
 | AC-6 | **pass — real browser restart** | Chrome was killed (`Chrome is down` on the CDP port) and relaunched as a **new process** on the same profile. Afterwards real `chrome.storage.local` still returned the comment, and the sidebar plus badge were restored on load. No shim anywhere in this run. |
 
-## Verification
+## Original verification — 2026-10-16
 
 Reproducible from the repository; no manual steps:
 
@@ -213,7 +238,7 @@ Record state: frontmatter `status: delivered`; 17 boxes `[x]`, 0 unchecked; all 
 rows carry a pass result with evidence; the one stale frozen note is corrected by this
 file and by successor checklist item `ttmz09y1`.
 
-### Known limitation
+### Original download name limitation
 
 Under CDP, `Browser.setDownloadBehavior{downloadPath}` forces the saved name to
 `download.json`, so the harness cannot assert the `ux-feedback-<host>-<ts>.json`
@@ -317,7 +342,7 @@ fixed identity. No hash or filename is asserted as stable anywhere in this file.
    bug-fix record (lines 151-160). Now struck through and explicitly marked SUPERSEDED,
    with the disproof recorded (plain-HTTP and main-world blob downloads both succeed).
 
-### OPEN FINDING — frontmatter status contradicts the harness goal state
+### Historical finding — frontmatter and harness status
 
 | Source | Value |
 | --- | --- |
@@ -336,7 +361,9 @@ to an authorized independent acceptance process, or to the user. Until then the 
 overstates the goal's state and should be read as "implementation and evidence complete,
 closure pending".
 
-### Known limitation (unchanged)
+The 2026-11-28 acceptance recheck above supplies fresh evidence for closure.
+
+### Original download name limitation (unchanged in the 2026-10-16 audit)
 
 Under CDP, `Browser.setDownloadBehavior{downloadPath}` forces the saved name to
 `download.json`, so the requested `ux-feedback-<host>-<ts>.json` filename cannot be
@@ -344,4 +371,4 @@ asserted under automation. In a normal browser the requested filename is honoure
 
 ## Risks
 
-- Selector stability: demo site redeploys may break saved CSS selectors; mitigation is to also store XPath and element attributes as fallback locators (guess)
+- Demo redeploys can remove or replace elements. An unavailable or ambiguous element retains its note and capture metadata with empty locators. A replacement with the same identifying attributes and text can be indistinguishable from the original across a reload.

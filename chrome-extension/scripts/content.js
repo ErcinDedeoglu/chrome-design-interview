@@ -1,11 +1,14 @@
 /**
  * UX Feedback Extension — Content Script
- * Injected into every page. Handles toggle mode, click interception,
+ * Injected into demo pages. Handles toggle mode, click interception,
  * element metadata capture, badge rendering, sidebar panel, JSON export,
  * and chrome.storage.local persistence.
  */
 (function () {
   'use strict';
+
+  if (globalThis.uxfbInitialized) return;
+  globalThis.uxfbInitialized = true;
 
   const STORAGE_KEY = 'ux_feedback_comments';
   let mode = false;
@@ -13,10 +16,16 @@
   let sidebarEl = null;
   let editorEl = null;
   let currentTargetEl = null;
+  let currentTargetMetadata = null;
   let editingCommentId = null;
   let onlyOutstanding = false;
   let activeCommentId = null;
   let openCommentId = null;
+  let loadedPageKey;
+  let storageRevision = 0;
+  const uiRoots = new WeakSet();
+  const capturedTargets = new Map();
+  const flashes = new WeakMap();
 
   // ── Utilities ──────────────────────────────────────────────────────
 
@@ -24,23 +33,30 @@
     return 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   }
 
-  function nextNumber() {
-    return comments.length + 1;
-  }
-
   // ── DOM Selector & XPath ───────────────────────────────────────────
 
+  function uniqueIdSelector(el) {
+    if (!el.id) return null;
+    const selector = '#' + CSS.escape(el.id);
+    return querySelectorSafe(selector) === el ? selector : null;
+  }
+
   function getCssSelector(el) {
-    if (el.id) return '#' + CSS.escape(el.id);
     const path = [];
     let current = el;
-    while (current && current !== document.documentElement) {
-      let segment = current.tagName.toLowerCase();
-      if (current.id) {
-        segment = '#' + CSS.escape(current.id);
-        path.unshift(segment);
+    while (current) {
+      const idSelector = uniqueIdSelector(current);
+      if (idSelector) {
+        path.unshift(idSelector);
         break;
-      } else if (current.classList.length) {
+      }
+      let segment = CSS.escape(current.localName || current.tagName.toLowerCase());
+      if (current !== document.body && current !== document.documentElement &&
+          current.classList.length) {
+        // body and html carry state classes (vector-below-page-title, and the
+        // like) that appear and disappear as the page scrolls. Baking them into
+        // the selector makes a comment on a top-level div unresolvable the
+        // moment that class changes, so a second click cannot find it.
         segment += '.' + Array.from(current.classList).map(CSS.escape).join('.');
       }
       const parent = current.parentElement;
@@ -62,8 +78,10 @@
   function getXPath(el) {
     const segments = [];
     let current = el;
-    while (current && current !== document.documentElement) {
-      let segment = current.tagName.toLowerCase();
+    while (current) {
+      const name = current.localName || current.tagName.toLowerCase();
+      let segment = current.namespaceURI === 'http://www.w3.org/1999/xhtml' ||
+        !current.namespaceURI ? name : '*[local-name()="' + name + '"]';
       const parent = current.parentElement;
       if (parent) {
         const siblings = Array.from(parent.children).filter(
@@ -81,11 +99,30 @@
   }
 
   function getAttributes(el) {
-    const attrs = {};
-    for (const attr of el.attributes) {
-      attrs[attr.name] = attr.value;
+    const attrs = Object.fromEntries(Array.from(el.attributes, (attr) => [attr.name, attr.value]));
+    const flash = flashes.get(el);
+    if (flash) {
+      if (flash.style === null) delete attrs.style;
+      else attrs.style = flash.style;
     }
     return attrs;
+  }
+
+  function appendUi(node) {
+    uiRoots.add(node);
+    document.body.appendChild(node);
+  }
+
+  function pageText(el, limit) {
+    if (el !== document.body && el !== document.documentElement) {
+      return el.textContent.trim().slice(0, limit);
+    }
+    function walk(node) {
+      if (uiRoots.has(node)) return '';
+      if (node.nodeType === 3) return node.nodeValue;
+      return Array.from(node.childNodes).map(walk).join('');
+    }
+    return (el.childNodes ? walk(el) : el.textContent).trim().slice(0, limit);
   }
 
   function getComputedStyles(el) {
@@ -116,7 +153,7 @@
       ancestors.push({
         tag: current.tagName.toLowerCase(),
         selector: getCssSelector(current),
-        text: current.textContent.trim().slice(0, 100),
+        text: pageText(current, 100),
       });
       current = current.parentElement;
     }
@@ -127,11 +164,11 @@
     const parent = el.parentElement;
     if (!parent) return [];
     return Array.from(parent.children)
-      .filter((c) => c !== el && !c.classList.contains('uxfb-badge'))
+      .filter((c) => c !== el && !uiRoots.has(c))
       .map((c) => ({
         tag: c.tagName.toLowerCase(),
         selector: getCssSelector(c),
-        text: c.textContent.trim().slice(0, 100),
+        text: pageText(c, 100),
       }));
   }
 
@@ -151,10 +188,11 @@
 
   function isVisible(el) {
     if (!el || el === document.documentElement) return true;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
+    if (el.checkVisibility) {
+      return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     }
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   }
@@ -181,7 +219,7 @@
       selector: getCssSelector(el),
       xpath: getXPath(el),
       tagName: el.tagName.toLowerCase(),
-      text: el.textContent.trim().slice(0, 500),
+      text: pageText(el, 500),
       attributes: getAttributes(el),
       computedStyle: getComputedStyles(el),
       rects: getRects(el),
@@ -205,19 +243,54 @@
     return STORAGE_KEY + ':' + window.location.origin + window.location.pathname;
   }
 
-  function persistComments() {
-    chrome.storage.local.set({ [pageStorageKey()]: comments }, function () {
+  function updateStoredComments(stored) {
+    comments = Array.isArray(stored) ? stored : [];
+    const ids = new Set(comments.map((comment) => comment.metadata.id));
+    for (const id of capturedTargets.keys()) {
+      if (!ids.has(id) && id !== currentTargetMetadata?.id) capturedTargets.delete(id);
+    }
+    if (!comments.some((comment) => comment.id === activeCommentId)) activeCommentId = null;
+    if (!comments.some((comment) => comment.id === openCommentId)) openCommentId = null;
+    refreshAllBadges();
+    updateSidebar();
+  }
+
+  function loadComments() {
+    const key = pageStorageKey();
+    loadedPageKey = key;
+    const revision = storageRevision;
+    chrome.storage.local.get([key], (data) => {
       if (chrome.runtime.lastError) {
-        console.warn('[UX Feedback] Storage error:', chrome.runtime.lastError);
+        showNotice('Could not load comments. ' + chrome.runtime.lastError.message);
+      } else if (revision === storageRevision && key === pageStorageKey()) {
+        updateStoredComments(data[key]);
       }
     });
   }
 
-  function loadComments(callback) {
-    chrome.storage.local.get([pageStorageKey()], function (data) {
-      const stored = data[pageStorageKey()];
-      comments = Array.isArray(stored) ? stored : [];
-      if (callback) callback();
+  function onPageAddressChanged() {
+    if (loadedPageKey === pageStorageKey()) return;
+    setMode(false);
+    updateStoredComments([]);
+    loadComments();
+  }
+
+  function onCommentsChanged(changes, area) {
+    const change = changes[pageStorageKey()];
+    if (area !== 'local' || !change) return;
+    storageRevision++;
+    updateStoredComments(change.newValue);
+  }
+
+  function mutateComments(operation, callback) {
+    chrome.runtime.sendMessage({ type: 'MUTATE_COMMENTS', operation }, (response) => {
+      const error = chrome.runtime.lastError?.message || response?.error;
+      if (!response?.success || error) {
+        showNotice('Could not update comments. ' + (error || 'Try again.'));
+        if (callback) callback({ success: false });
+        return;
+      }
+      if (callback) callback(response);
     });
   }
 
@@ -234,7 +307,7 @@
     if (!layer) {
       layer = document.createElement('div');
       layer.id = 'uxfb-badge-layer';
-      document.body.appendChild(layer);
+      appendUi(layer);
     }
     return layer;
   }
@@ -243,20 +316,24 @@
   // by their index instead of stacking on the same pixel.
   function positionBadge(badge, el, index) {
     const rect = el.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) {
+    if (!rect.width || !rect.height || rect.bottom <= 0 ||
+        rect.top >= window.innerHeight || rect.right <= 0 ||
+        rect.left >= window.innerWidth) {
       badge.style.display = 'none';
       return;
     }
-    const offset = (index || 0) * 28;
+    const sidebarLeft = sidebarEl && sidebarEl.style.display !== 'none'
+      ? sidebarEl.getBoundingClientRect().left : window.innerWidth;
+    const rightEdge = sidebarLeft > 48 ? sidebarLeft : window.innerWidth;
     badge.style.display = 'flex';
-    badge.style.left = Math.max(4, rect.right - 12 - offset) + 'px';
-    badge.style.top = rect.top - 12 + 'px';
+    badge.style.left = Math.max(12, Math.min(rect.right, rightEdge) - 14 - index * 28) + 'px';
+    badge.style.top = Math.max(12, rect.top - 12) + 'px';
   }
 
   function renderBadge(el, number, index) {
-    if (!el || el === document.documentElement || el === document.body) return;
     const layer = getBadgeLayer();
-    const badge = document.createElement('div');
+    const badge = document.createElement('button');
+    badge.type = 'button';
     badge.className = 'uxfb-badge';
     badge.dataset.uxfbTarget = number;
     badge.dataset.uxfbIndex = index || 0;
@@ -273,15 +350,19 @@
 
   function repositionBadges() {
     const layer = document.getElementById('uxfb-badge-layer');
-    if (!layer) return;
-    comments.forEach((comment) => {
-      const el = resolveElement(comment);
-      if (!el) return;
-      const badge = layer.querySelector(
-        '.uxfb-badge[data-uxfb-target="' + comment.number + '"]'
-      );
-      if (badge) positionBadge(badge, el, Number(badge.dataset.uxfbIndex) || 0);
-    });
+    if (layer) {
+      comments.forEach((comment) => {
+        const el = resolveElement(comment);
+        const badge = layer.querySelector(
+          '.uxfb-badge[data-uxfb-target="' + comment.number + '"]'
+        );
+        if (badge && el) positionBadge(badge, el, Number(badge.dataset.uxfbIndex) || 0);
+        if (badge && !el) badge.style.display = 'none';
+      });
+    }
+    // The pinned outline has to track its element too, or scrolling while
+    // writing leaves the highlight floating over the wrong spot.
+    if (editorEl && currentTargetEl) drawHover(currentTargetEl);
   }
 
   function refreshAllBadges() {
@@ -297,40 +378,63 @@
     });
   }
 
-  /**
-   * Resolve a comment's element. Prefers the CSS selector, then falls back to
-   * XPath, then to a unique attribute match, so a comment stays anchored even
-   * after the demo site is redeployed and class names churn.
-   */
+  function querySelectorSafe(selector) {
+    if (!selector) return null;
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 ? matches[0] : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
   function resolveElement(comment) {
     const meta = comment.metadata;
-    let el = null;
-    try {
-      el = document.querySelector(meta.selector);
-    } catch (err) {
-      el = null; // invalid selector — fall through to XPath
+    if (capturedTargets.has(meta.id)) {
+      const captured = capturedTargets.get(meta.id).deref();
+      return captured?.isConnected ? captured : null;
     }
-    if (el) return el;
 
-    if (meta.xpath) {
-      try {
-        const result = document.evaluate(
-          meta.xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-        );
-        el = result.singleNodeValue;
-        if (el && el.nodeType === 1) return el;
-      } catch (err) {
-        el = null;
+    const attrs = Object.entries(meta.attributes || {}).filter(([name]) =>
+      /^(id|name|type|role|aria-label|title|href|src|for|alt|data-[\w-]+)$/.test(name));
+    const sameElement = (el) => el.tagName.toLowerCase() === meta.tagName &&
+      attrs.every(([name, value]) => el.getAttribute(name) === value);
+    const sameText = (el) => pageText(el, 500) === meta.text;
+    const id = meta.attributes?.id;
+    const byId = id && querySelectorSafe('#' + CSS.escape(id));
+    if (byId && !uiRoots.has(byId) && sameElement(byId) && sameText(byId)) return byId;
+    if (!id && meta.tagName === 'body') return document.body;
+    if (!id && meta.tagName === 'html') return document.documentElement;
+
+    // A positional selector can keep matching after siblings move. Require a
+    // unique current match for the captured text and identifying attributes.
+    let scope = document;
+    for (const ancestor of meta.ancestors || []) {
+      if (!ancestor.selector.startsWith('#') || ancestor.selector.includes(' > ')) continue;
+      const stable = querySelectorSafe(ancestor.selector);
+      if (stable && stable.tagName.toLowerCase() === ancestor.tag && !uiRoots.has(stable)) {
+        scope = stable;
+        break;
       }
     }
-
-    // Last resort: a stable id from the captured attributes.
-    const attrs = meta.attributes || {};
-    if (attrs.id) {
-      const byId = document.getElementById(attrs.id);
-      if (byId) return byId;
+    const pathMatch = querySelectorSafe(meta.selector);
+    try {
+      const candidates = Array.from(scope.querySelectorAll(CSS.escape(meta.tagName)))
+        .filter((el) => !isUi(el) && sameElement(el) && sameText(el));
+      if (candidates.length !== 1) return null;
+      const candidate = candidates[0];
+      // Empty, unattributed elements have no fingerprint for relocation.
+      return meta.text || attrs.length || candidate === pathMatch ? candidate : null;
+    } catch (err) {
+      return null;
     }
-    return null;
+  }
+
+  function isUi(el) {
+    for (let node = el; node; node = node.parentElement) {
+      if (uiRoots.has(node)) return true;
+    }
+    return false;
   }
 
   // ── Sidebar Panel ──────────────────────────────────────────────────
@@ -351,15 +455,13 @@
         <p id="uxfb-capture-hint">Click the button, then click any element on the page.</p>
       </div>
       <div id="uxfb-shortcuts">
-        <span><kbd>Alt</kbd><kbd>C</kbd> capture</span>
-        <span><kbd>J</kbd><kbd>K</kbd> move</span>
-        <span><kbd>R</kbd> done</span>
-        <span><kbd>Esc</kbd> close</span>
-        <span><kbd>\u2318</kbd><kbd>Enter</kbd> save</span>
+        <button id="uxfb-nav-prev" title="Previous comment">\u2039 Prev</button>
+        <button id="uxfb-mark-done" title="Mark the current comment done" disabled>Done</button>
+        <button id="uxfb-nav-next" title="Next comment">Next \u203a</button>
       </div>
       <div id="uxfb-sidebar-comments"></div>
     `;
-    document.body.appendChild(sidebarEl);
+    appendUi(sidebarEl);
 
     // The capture toggle is the only in-panel way to start commenting. Without
     // it the toolbar icon was the sole entry point, which nobody discovers.
@@ -370,11 +472,23 @@
     sidebarEl.querySelector('#uxfb-capture-toggle').addEventListener('click', () => {
       setMode(!mode);
     });
+    // The same three moves the J/K/R keys make, as visible buttons. The keys
+    // still work; the buttons are for designers who will never read a legend.
+    sidebarEl.querySelector('#uxfb-nav-prev').addEventListener('click', () => {
+      moveActiveComment(-1);
+    });
+    sidebarEl.querySelector('#uxfb-nav-next').addEventListener('click', () => {
+      moveActiveComment(1);
+    });
+    sidebarEl.querySelector('#uxfb-mark-done').addEventListener('click', () => {
+      if (activeCommentId) toggleCommentDone(activeCommentId);
+    });
     // x hides the panel outright rather than silently disabling capture behind a
     // control that reads as "close". Turning capture back on reveals it again.
     sidebarEl.querySelector('#uxfb-close-sidebar').addEventListener('click', () => {
       setMode(false);
       sidebarEl.style.display = 'none';
+      repositionBadges();
     });
   }
 
@@ -395,8 +509,8 @@
     const groups = new Map();
     comments.forEach((c) => {
       const el = resolveElement(c);
-      if (!el) return;
-      let g = groups.get(el);
+      const key = el || c.id;
+      let g = groups.get(key);
       if (!g) {
         g = {
           el: el,
@@ -405,7 +519,7 @@
           tagName: c.metadata.tagName,
           selector: c.metadata.selector,
         };
-        groups.set(el, g);
+        groups.set(key, g);
       }
       g.comments.push(c);
     });
@@ -419,18 +533,12 @@
   function toggleCommentDone(commentId) {
     const c = comments.find((x) => x.id === commentId);
     if (!c) return;
-    c.done = !c.done;
-    c.updatedAt = new Date().toISOString();
-    persistComments();
-    updateSidebar();
-    refreshAllBadges();
+    mutateComments({ kind: 'setDone', ids: [c.id], done: !isDone(c), at: new Date().toISOString() });
   }
 
   function setGroupDone(group, done) {
-    group.comments.forEach((c) => { c.done = done; });
-    persistComments();
-    updateSidebar();
-    refreshAllBadges();
+    const ids = group.comments.map((comment) => comment.id);
+    mutateComments({ kind: 'setDone', ids, done, at: new Date().toISOString() });
   }
 
   function groupTitle(group) {
@@ -456,6 +564,18 @@
     if (filterBtn) {
       filterBtn.textContent = onlyOutstanding ? 'Show all' : 'Outstanding only';
       filterBtn.className = onlyOutstanding ? 'uxfb-on-filter' : '';
+    }
+
+    // Prev/Next need comments to move between; Done needs a current comment.
+    const prevBtn = sidebarEl.querySelector('#uxfb-nav-prev');
+    const nextBtn = sidebarEl.querySelector('#uxfb-nav-next');
+    const doneBtn = sidebarEl.querySelector('#uxfb-mark-done');
+    if (prevBtn) prevBtn.disabled = all.length === 0;
+    if (nextBtn) nextBtn.disabled = all.length === 0;
+    if (doneBtn) {
+      const active = comments.find((c) => c.id === activeCommentId);
+      doneBtn.disabled = !active;
+      doneBtn.textContent = active && isDone(active) ? 'Not done' : 'Done';
     }
 
     container.innerHTML = '';
@@ -505,7 +625,7 @@
 
       const titleEl = document.createElement('span');
       titleEl.className = 'uxfb-group-title';
-      titleEl.textContent = groupTitle(group);
+      titleEl.textContent = groupTitle(group) + (group.el ? '' : ' — element unavailable');
       head.appendChild(titleEl);
 
       const countEl2 = document.createElement('span');
@@ -515,7 +635,8 @@
 
       const jumpBtn = document.createElement('button');
       jumpBtn.className = 'uxfb-sidebar-scroll';
-      jumpBtn.title = 'Scroll to element';
+      jumpBtn.title = group.el ? 'Scroll to element' : 'Element unavailable';
+      jumpBtn.disabled = !group.el;
       jumpBtn.textContent = '\u2197';
       head.appendChild(jumpBtn);
       card.appendChild(head);
@@ -562,13 +683,14 @@
         });
         editBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          startEditingComment(comment);
+          startEditingComment(comment, e);
         });
         delBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           removeComment(comment);
         });
         row.addEventListener('click', () => {
+          activeCommentId = comment.id;
           openCommentId = comment.id;
           updateSidebar();
           scrollToElement(comment);
@@ -583,7 +705,7 @@
       });
       jumpBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        scrollToElement({ metadata: group, number: '' });
+        scrollToElement(group.comments[0]);
       });
       head.addEventListener('click', () => {
         const showing = card.style.display !== 'none' && !card.classList.contains('uxfb-collapsed');
@@ -599,14 +721,19 @@
     closeEditor();
     // Likewise, opening a new comment must dismiss any existing-comments popover.
     closeExisting();
-    clearHover();
     currentTargetEl = el;
     editingCommentId = commentId || null;
+    currentTargetMetadata = null;
+    if (!commentId && el) {
+      currentTargetMetadata = captureElementMetadata(el);
+    }
+    // Keep the target outlined for as long as its comment is being written.
+    // Clearing the highlight here left the designer writing blind, unsure
+    // which element the words would attach to.
+    if (el) drawHover(el);
     editorEl = document.createElement('div');
     editorEl.id = 'uxfb-editor';
     editorEl.style.position = 'fixed';
-    editorEl.style.left = Math.max(8, Math.min(x, window.innerWidth - 360)) + 'px';
-    editorEl.style.top = Math.max(8, Math.min(y, window.innerHeight - 300)) + 'px';
     editorEl.style.zIndex = '100001';
     editorEl.innerHTML = `
       <div id="uxfb-editor-header">
@@ -618,11 +745,17 @@
         <button id="uxfb-editor-save">Save</button>
       </div>
     `;
-    document.body.appendChild(editorEl);
+    appendUi(editorEl);
+    placeOnScreen(editorEl, x, y);
 
+    const textarea = editorEl.querySelector('#uxfb-editor-text');
     if (initialText) {
-      editorEl.querySelector('#uxfb-editor-text').value = initialText;
+      textarea.value = initialText;
     }
+    // The click that opened this editor was already the designer's "I want to
+    // type here" gesture; making them click again into the box is dead work.
+    textarea.focus();
+    if (initialText) textarea.select();
     const editing = commentId
       ? comments.find((c) => c.id === commentId)
       : null;
@@ -640,78 +773,52 @@
       editorEl = null;
     }
     currentTargetEl = null;
+    currentTargetMetadata = null;
     editingCommentId = null;
+    clearHover();
   }
 
   function saveComment() {
-    if (!currentTargetEl || !editorEl) return;
+    if (!editorEl || (!currentTargetMetadata && !editingCommentId)) return;
+    const editor = editorEl;
+    const save = editor.querySelector('#uxfb-editor-save');
+    if (save.disabled) return;
 
-    const text = editorEl.querySelector('#uxfb-editor-text').value.trim();
+    const textarea = editor.querySelector('#uxfb-editor-text');
+    const text = textarea.value.trim();
     if (!text) { closeEditor(); return; }
 
-    // Only an explicit edit updates a comment. Clicking an element that
-    // already has comments now always adds another one, so several points can
-    // be made about the same block without overwriting each other.
-    const existingIdx = editingCommentId
-      ? comments.findIndex((c) => c.id === editingCommentId)
-      : -1;
+    const id = editingCommentId || currentTargetMetadata.id;
     const now = new Date().toISOString();
-    let comment;
-
-    if (existingIdx >= 0) {
-      // Read the previous values BEFORE mutating the array, otherwise the old
-      // number/createdAt/history are already gone and the update cannot land.
-      const prev = comments[existingIdx];
-      const history = prev.editHistory || [];
-      if (prev.text !== text) {
-        history.push({ field: 'text', oldValue: prev.text, newValue: text, at: now });
-      }
-      comment = {
-        id: prev.id,
-        number: prev.number,
-        text: text,
-        done: prev.done === true,
-        metadata: captureElementMetadata(currentTargetEl),
-        createdAt: prev.createdAt,
-        updatedAt: now,
-        editHistory: history,
-      };
-      comments[existingIdx] = comment;
-    } else {
-      comment = {
-        id: generateId(),
-        number: nextNumber(),
-        text: text,
-        done: false,
-        metadata: captureElementMetadata(currentTargetEl),
-        createdAt: now,
-        updatedAt: now,
-        editHistory: [],
-      };
-      comments.push(comment);
+    const operation = editingCommentId ? { kind: 'edit', id, text, at: now } : {
+      kind: 'add',
+      comment: { id, text, done: false, metadata: currentTargetMetadata,
+        createdAt: now, updatedAt: now, editHistory: [] },
+    };
+    if (operation.kind === 'add' && currentTargetEl?.isConnected) {
+      capturedTargets.set(currentTargetMetadata.id, new WeakRef(currentTargetEl));
     }
 
-    persistComments();
-    refreshAllBadges();
-    updateSidebar();
-    openCommentId = comment.id;
-    closeEditor();
+    save.disabled = true;
+    textarea.readOnly = true;
+    mutateComments(operation, ({ success }) => {
+      save.disabled = false;
+      textarea.readOnly = false;
+      if (!success) return;
+      if (editorEl === editor) closeEditor();
+      openCommentId = id;
+      updateSidebar();
+    });
   }
 
   // ── Delete Comment ─────────────────────────────────────────────────
 
   /** Re-open the editor on an existing comment so its text can be corrected. */
-  function startEditingComment(comment) {
+  function startEditingComment(comment, event) {
     const el = resolveElement(comment);
-    if (!el) {
-      showNotice('Cannot edit #' + comment.number +
-        ' \u2014 its element is no longer on this page.');
-      return;
-    }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    const r = el.getBoundingClientRect();
-    openEditor(el, r.left + r.width / 2, r.top + r.height / 2,
-      comment.text, comment.id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const point = anchorPoint(event, el);
+    openEditor(el, point.x, point.y, comment.text, comment.id);
   }
 
   function removeComment(comment) {
@@ -722,16 +829,8 @@
     deleteComment(comment.id);
   }
 
-  function deleteComment(commentId) {
-    const comment = comments.find((c) => c.id === commentId);
-    if (!comment) return;
-
-    comments = comments.filter((c) => c.id !== commentId);
-    comments.forEach((c, i) => { c.number = i + 1; });
-
-    persistComments();
-    refreshAllBadges();
-    updateSidebar();
+  function deleteComment(commentId, callback) {
+    mutateComments({ kind: 'delete', id: commentId }, callback);
   }
 
   // ── Element Navigation & Flash ─────────────────────────────────────
@@ -752,16 +851,20 @@
   }
 
   function flashElement(el) {
-    const originalOutline = el.style.outline;
-    const originalOffset = el.style.outlineOffset;
+    const flash = flashes.get(el) || {
+      outline: el.style.outline, offset: el.style.outlineOffset,
+      style: el.getAttribute('style'), timer: null,
+    };
+    clearTimeout(flash.timer);
     el.style.outline = '3px solid #4285f4';
     el.style.outlineOffset = '2px';
-    setTimeout(() => {
-      // Restore both properties: capturing an edit while the flash is still up
-      // would otherwise save the extension's own highlight into the metadata.
-      el.style.outline = originalOutline;
-      el.style.outlineOffset = originalOffset;
+    flash.timer = setTimeout(() => {
+      el.style.outline = flash.outline;
+      el.style.outlineOffset = flash.offset;
+      if (flash.style === null && el.getAttribute('style') === '') el.removeAttribute('style');
+      flashes.delete(el);
     }, 2000);
+    flashes.set(el, flash);
   }
 
   function showNotice(text) {
@@ -769,7 +872,7 @@
     if (!notice) {
       notice = document.createElement('div');
       notice.id = 'uxfb-notice';
-      document.body.appendChild(notice);
+      appendUi(notice);
     }
     notice.textContent = text;
     notice.classList.add('uxfb-notice-visible');
@@ -800,7 +903,7 @@
       label.id = 'uxfb-hover-label';
       layer.appendChild(box);
       layer.appendChild(label);
-      document.body.appendChild(layer);
+      appendUi(layer);
     }
     return layer;
   }
@@ -814,7 +917,7 @@
     } else if (el.classList && el.classList.length) {
       text += '.' + el.classList[0];
     }
-    const own = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    const own = pageText(el, 100).replace(/\s+/g, ' ');
     if (own) {
       text += '  "' + (own.length > 28 ? own.slice(0, 28) + '…' : own) + '"';
     }
@@ -857,8 +960,22 @@
   // page does not flash a popover at every element.
   let hoverPreviewTimer = null;
 
+  let pointerX = null;
+  let pointerY = null;
+
   function onHoverMove(e) {
     if (!mode) return;
+    if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      pointerX = e.clientX;
+      pointerY = e.clientY;
+    }
+    // While a comment is being written, the highlight stays pinned to the
+    // element the words will attach to — including when the pointer is inside
+    // the editor itself.
+    if (editorEl) {
+      clearTimeout(hoverPreviewTimer);
+      return;
+    }
     const t = e.target;
     // Never highlight our own UI, or the designer cannot hover past it.
     if (t && t.closest && t.closest(
@@ -894,8 +1011,10 @@
       // a container must not pop up while the designer is aiming at a child.
       const list = commentsFor(el);
       if (!list.length) return;
-      const r = el.getBoundingClientRect();
-      showExistingComments(el, list, r.left + r.width / 2, r.top + r.height / 2);
+      const point = (pointerX != null)
+        ? { x: pointerX, y: pointerY }
+        : anchorPoint(null, el);
+      showExistingComments(el, list, point.x, point.y);
     }, 300);
   }
 
@@ -912,12 +1031,29 @@
   // ── Click Interception ─────────────────────────────────────────────
 
   function onPageClick(e) {
-    if (!mode) return;
-    // Don't intercept clicks inside our own UI
-    if (e.target.closest(
-      '#uxfb-sidebar, #uxfb-editor, #uxfb-badge-layer, #uxfb-hover-layer, #uxfb-existing')) {
+    // A numbered badge is the visible handle for an element's comments, so
+    // clicking it must show them. Falling through to the "our own UI" early
+    // return here made the badges look broken.
+    const badge = e.target.closest && e.target.closest('.uxfb-badge');
+    if (badge && isUi(badge)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const comment = comments.find(
+        (c) => c.number === Number(badge.dataset.uxfbTarget));
+      const el = comment && resolveElement(comment);
+      if (!el) {
+        badge.remove();
+        updateSidebar();
+        showNotice('The element for this badge is unavailable.');
+        return;
+      }
+      const list = commentsFor(el);
+      if (!list.length) return;
+      const point = anchorPoint(e, el);
+      showExistingComments(el, list, point.x, point.y);
       return;
     }
+    if (!mode || isUi(e.target)) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -929,18 +1065,37 @@
     let target = e.target;
     if (target && target.nodeType !== 1) target = target.parentElement;
     if (!target || target.nodeType !== 1) return;
-    const rect = target.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
+    // Anchor the card to the click, which is always on screen. Using the
+    // element's center puts the card thousands of pixels below the fold when
+    // the target is a top-level div, so the click looks like it did nothing.
+    const point = anchorPoint(e, target);
 
     // This exact element already has comments: show them first, so a second
     // comment on the same element is a deliberate choice.
     const existing = commentsFor(target);
     if (existing.length > 0) {
-      showExistingComments(target, existing, x, y);
+      showExistingComments(target, existing, point.x, point.y);
       return;
     }
-    openEditor(target, x, y);
+    openEditor(target, point.x, point.y);
+  }
+
+  /**
+   * A point that is inside the viewport. Prefer the pointer. Fall back to a
+   * spot on the element that is still on screen — never the geometric center
+   * of a multi-thousand-pixel container.
+   */
+  function anchorPoint(e, el) {
+    if (e && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      return { x: e.clientX, y: e.clientY };
+    }
+    if (!el) return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.max(8, Math.min(r.left + Math.min(Math.max(r.width, 0) / 2, 48),
+        window.innerWidth - 48)),
+      y: Math.max(8, Math.min(Math.max(r.top, 0) + 24, window.innerHeight - 48)),
+    };
   }
 
   /** Every comment anchored to this exact element. */
@@ -1001,7 +1156,7 @@
       edit.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeExisting();
-        startEditingComment(c);
+        startEditingComment(c, ev);
       });
       row.appendChild(edit);
 
@@ -1022,6 +1177,7 @@
     const add = document.createElement('button');
     add.className = 'uxfb-existing-add';
     add.textContent = '+ Add another comment';
+    add.hidden = !mode;
     add.addEventListener('click', (ev) => {
       ev.stopPropagation();
       closeExisting();
@@ -1029,20 +1185,28 @@
     });
     pop.appendChild(add);
 
-    positionPopover(pop, x, y);
-    document.body.appendChild(pop);
+    appendUi(pop);
+    // offsetHeight is 0 until the card is in the document, so clamp after append.
+    placeOnScreen(pop, x, y);
     closeBtn.addEventListener('click', closeExisting);
   }
 
-  /** Keep a popover on screen, preferring below the element when it would clip. */
-  function positionPopover(pop, x, y) {
-    const w = 300;
-    const left = Math.max(8, Math.min(x - w / 2, window.innerWidth - w - 8));
-    pop.style.left = left + 'px';
-    pop.style.top = (y + 18) + 'px';
-    if (y + 18 + pop.offsetHeight > window.innerHeight - 8) {
-      pop.style.top = Math.max(8, y - pop.offsetHeight - 18) + 'px';
-    }
+  /**
+   * Keep a fixed card inside the viewport. Flipping above an off-screen point
+   * is not enough: the center of a top-level div is often below the fold, and
+   * both "below the point" and "above the point" are then off-screen too.
+   */
+  function placeOnScreen(node, x, y) {
+    const margin = 8;
+    const width = node.offsetWidth || 300;
+    const height = node.offsetHeight || 180;
+    const left = Math.max(margin, Math.min(
+      x - width / 2, window.innerWidth - width - margin));
+    let top = y + 12;
+    if (top + height > window.innerHeight - margin) top = y - height - 12;
+    top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+    node.style.left = left + 'px';
+    node.style.top = top + 'px';
   }
 
   function closeExisting() {
@@ -1059,11 +1223,8 @@
   /**
    * Enter or leave feedback mode explicitly.
    *
-   * The sidebar is always present once init() has run (AC-1), so enabling mode
-   * only starts click interception and badge rendering; disabling stops those
-   * and closes the editor without tearing the sidebar down. The panel's close
-   * button calls setMode(false) but leaves the sidebar on screen, so the
-   * designer can always get back to the comment list.
+   * Mode changes capture and hover. Saved comments and badges remain
+   * available outside capture mode.
    */
   function setMode(next) {
     const wasMode = mode;
@@ -1071,25 +1232,14 @@
     // Wire listeners only on an actual transition. Re-adding them on every
     // setMode(true) leaked duplicate handlers until they shadowed each other.
     if (mode && !wasMode) {
-      document.addEventListener('click', onPageClick, true);
       document.addEventListener('mousemove', onHoverMove, true);
-      // Badges are positioned from the target's rect, so they must follow the
-      // page as it scrolls and the viewport as it resizes.
-      window.addEventListener('scroll', repositionBadges, true);
-      window.addEventListener('resize', repositionBadges);
-      document.body.style.cursor = 'crosshair';
       refreshAllBadges();
     } else if (wasMode) {
-      document.removeEventListener('click', onPageClick, true);
       document.removeEventListener('mousemove', onHoverMove, true);
-      window.removeEventListener('scroll', repositionBadges, true);
-      window.removeEventListener('resize', repositionBadges);
       closeEditor();
       clearHover();
       closeExisting();
       clearTimeout(hoverPreviewTimer);
-      removeBadges();
-      document.body.style.cursor = '';
     }
     // Let the popup and background know the real state; content.js is the only
     // place the mode lives, so every entry point must be told from here.
@@ -1115,7 +1265,10 @@
         : 'Click the button, then click any element on the page.';
     }
     // Entering capture is also how a hidden panel comes back.
-    if (mode && sidebarEl) sidebarEl.style.display = 'flex';
+    if (mode && sidebarEl) {
+      sidebarEl.style.display = 'flex';
+      repositionBadges();
+    }
   }
 
   // ── Export JSON ────────────────────────────────────────────────────
@@ -1135,27 +1288,30 @@
         ...page,
         exportedAt: new Date().toISOString(),
       },
-      comments: comments.map((c) => ({
-        id: c.id,
-        number: c.number,
-        text: c.text,
-        element: {
-          selector: c.metadata.selector,
-          xpath: c.metadata.xpath,
-          tagName: c.metadata.tagName,
-          text: c.metadata.text,
-          attributes: c.metadata.attributes,
-          computedStyle: c.metadata.computedStyle,
-          rects: c.metadata.rects,
-          ancestors: c.metadata.ancestors,
-          siblings: c.metadata.siblings,
-          visibility: c.metadata.visibility,
-          interactionState: c.metadata.interactionState,
-        },
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
-        editHistory: c.editHistory,
-      })),
+      comments: comments.map((c) => {
+        const el = resolveElement(c);
+        return {
+          id: c.id,
+          number: c.number,
+          text: c.text,
+          element: {
+            selector: el ? getCssSelector(el) : '',
+            xpath: el ? getXPath(el) : '',
+            tagName: c.metadata.tagName,
+            text: c.metadata.text,
+            attributes: c.metadata.attributes,
+            computedStyle: c.metadata.computedStyle,
+            rects: c.metadata.rects,
+            ancestors: c.metadata.ancestors,
+            siblings: c.metadata.siblings,
+            visibility: c.metadata.visibility,
+            interactionState: c.metadata.interactionState,
+          },
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+          editHistory: c.editHistory,
+        };
+      }),
     };
   }
 
@@ -1170,33 +1326,34 @@
    * the service worker through chrome.downloads also keeps the work off the
    * page and avoids leaving a temporary anchor in the DOM.
    */
-  function exportJson() {
+  function exportJson(callback) {
     const data = buildExportData();
     const filename =
       `ux-feedback-${window.location.hostname}-${Date.now()}.json`;
     chrome.runtime.sendMessage(
       { type: 'DOWNLOAD_EXPORT', payload: data, filename: filename },
-      function () { void chrome.runtime.lastError; }
+      (response) => {
+        const error = chrome.runtime.lastError;
+        callback(error ? { success: false, error: error.message } : response);
+      }
     );
   }
 
   // ── Copy to Plain Text ─────────────────────────────────────────────
 
-  function copyAsPlainText() {
+  function buildPlainText() {
     let text = 'UX Feedback — ' + document.title + '\n';
     text += 'URL: ' + window.location.href + '\n';
     text += 'Comments: ' + comments.length + '\n\n';
     comments.forEach((c) => {
       text += '#' + c.number + ' ' + c.text + '\n';
-      text += '  Selector: ' + c.metadata.selector + '\n';
-      text += '  XPath: ' + c.metadata.xpath + '\n';
+      const el = resolveElement(c);
+      text += el
+        ? '  Selector: ' + getCssSelector(el) + '\n  XPath: ' + getXPath(el) + '\n'
+        : '  Element unavailable on the current page\n';
       text += '  Element: ' + c.metadata.tagName + '\n\n';
     });
-    navigator.clipboard.writeText(text).then(() => {
-      alert('Comments copied to clipboard as plain text.');
-    }).catch(() => {
-      console.warn('[UX Feedback] Could not copy to clipboard');
-    });
+    return text;
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────
@@ -1301,17 +1458,14 @@
         sendResponse({ mode: mode });
         break;
       case 'EXPORT_JSON':
-        exportJson();
-        sendResponse({ success: true });
-        break;
-      case 'COPY_PLAIN_TEXT':
-        copyAsPlainText();
-        sendResponse({ success: true });
+        exportJson(sendResponse);
+        return true;
+      case 'GET_PLAIN_TEXT':
+        sendResponse({ text: buildPlainText() });
         break;
       case 'DELETE_COMMENT':
-        deleteComment(msg.commentId);
-        sendResponse({ success: true });
-        break;
+        deleteComment(msg.commentId, sendResponse);
+        return true;
       case 'GET_COMMENTS':
         sendResponse({ comments: comments });
         break;
@@ -1332,13 +1486,15 @@
     // having to toggle anything first. Restored comments and their badges are
     // rendered into it as soon as storage resolves.
     injectSidebar();
-    loadComments(() => {
-      if (mode) refreshAllBadges();
-      updateSidebar();
-    });
+    chrome.storage.onChanged.addListener(onCommentsChanged);
+    loadComments();
     chrome.runtime.onMessage.addListener(handleMessage);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('mousedown', onDocumentMouseDown, true);
+    document.addEventListener('click', onPageClick, true);
+    window.addEventListener('scroll', repositionBadges, true);
+    window.addEventListener('resize', repositionBadges);
+    window.navigation?.addEventListener('currententrychange', onPageAddressChanged);
   }
 
   if (document.readyState === 'loading') {

@@ -1,45 +1,164 @@
 /**
  * UX Feedback Extension — Background Service Worker (Manifest V3)
  *
- * Owns the desired feedback-mode state so the toolbar icon, the popup and the
- * page never disagree. content.js is the authority for what a given tab is
- * actually doing, but this worker keeps the last requested mode per tab so a
- * click from the icon and a click from the popup land on the same state rather
- * than each blind-toggling and cancelling the other out.
+ * Routes toolbar actions and registers page access for approved demo sites.
+ * The live document owns its feedback mode, which resets on navigation.
  */
+
+import { mutateComments } from './comment-storage.js';
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log('[UX Feedback] Extension installed');
 });
 
-/** tabId -> desired mode */
-const tabModes = new Map();
+const localDemoMatches = chrome.runtime.getManifest().content_scripts[0].matches;
+const registrations = new Map();
 
 function tabIdOf(tab) {
   return tab && typeof tab.id === 'number' ? tab.id : null;
 }
 
-async function applyMode(tabId, mode) {
-  if (tabId === null) return { mode: mode, error: 'no tab' };
-  tabModes.set(tabId, mode);
+function demoScriptId(originPattern) {
+  return 'demo-' + encodeURIComponent(originPattern);
+}
+
+function pageMatch(url) {
+  return url.protocol + '//' + url.hostname + '/*';
+}
+
+async function getDemoSite(tabId) {
+  if (tabId === null) return null;
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url) return null;
+  const url = new URL(tab.url);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+
+  // Chrome host permission patterns apply to the exact scheme and host
+  // across ports.
+  const originPattern = pageMatch(url);
+  const isLocal = localDemoMatches.includes(originPattern);
+  const permitted = await chrome.permissions.contains({ origins: [originPattern] });
+  const enabled = permitted && (isLocal ||
+    (await chrome.scripting.getRegisteredContentScripts({
+      ids: [demoScriptId(originPattern)],
+    })).length > 0);
+  return { originPattern, hostname: url.hostname, enabled };
+}
+
+async function readMode(tabId) {
+  if (tabId === null) return false;
   try {
-    return await chrome.tabs.sendMessage(tabId, { type: 'SET_MODE', mode });
-  } catch (err) {
-    // The content script is not present on this tab yet (chrome:// pages, a
-    // page that loaded before the extension). Inject it, then retry once.
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tabId },
-        files: ['scripts/content.js'],
-      });
-      return await chrome.tabs.sendMessage(tabId, { type: 'SET_MODE', mode });
-    } catch (retryErr) {
-      const detail = String((retryErr && retryErr.message) ||
-        chrome.runtime.lastError || retryErr);
-      console.warn('[UX Feedback] Could not set mode on tab', tabId, detail);
-      return { mode: mode, injected: false, error: detail };
-    }
+    const reply = await chrome.tabs.sendMessage(tabId, { type: 'GET_MODE' });
+    return reply?.mode === true;
+  } catch {
+    // This document has not loaded the content script.
+    return false;
   }
+}
+
+async function injectContent(tabId) {
+  const target = { tabId };
+  await chrome.scripting.insertCSS({ target, files: ['styles/content.css'] });
+  await chrome.scripting.executeScript({ target, files: ['scripts/content.js'] });
+}
+
+async function ensureContent(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'GET_MODE' });
+  } catch {
+    await injectContent(tabId);
+  }
+}
+
+async function registerScript(originPattern) {
+  const id = demoScriptId(originPattern);
+  const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
+  if (scripts.length) return;
+  await chrome.scripting.registerContentScripts([{
+    id,
+    matches: [originPattern],
+    js: ['scripts/content.js'],
+    css: ['styles/content.css'],
+    runAt: 'document_idle',
+    persistAcrossSessions: true,
+  }]);
+}
+
+async function registerDemo(originPattern) {
+  if (localDemoMatches.includes(originPattern)) return;
+  if (!registrations.has(originPattern)) {
+    const registration = registerScript(originPattern).finally(() => {
+      registrations.delete(originPattern);
+    });
+    registrations.set(originPattern, registration);
+  }
+  await registrations.get(originPattern);
+}
+
+async function enableDemoSite(tabId, requestedPattern) {
+  const site = await getDemoSite(tabId);
+  if (!site || site.originPattern !== requestedPattern ||
+      !await chrome.permissions.contains({ origins: [requestedPattern] })) {
+    throw new Error('Demo site access was not granted for this tab.');
+  }
+  await registerDemo(requestedPattern);
+  await ensureContent(tabId);
+}
+
+function isExactWebMatch(pattern) {
+  try {
+    const url = new URL(pattern);
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.hostname.includes('*') && pattern === pageMatch(url);
+  } catch {
+    return false;
+  }
+}
+
+async function registerGrantedDemo(originPattern) {
+  await registerDemo(originPattern);
+  const tabs = await chrome.tabs.query({
+    url: originPattern,
+    active: true,
+    lastFocusedWindow: true,
+  });
+  if (tabs.length) await ensureContent(tabs[0].id);
+}
+
+// Chrome can close the action popup when showing its permission prompt.
+// Complete registration from the grant in that case as well.
+chrome.permissions.onAdded.addListener(({ origins = [] }) => {
+  for (const originPattern of origins.filter(isExactWebMatch)) {
+    void registerGrantedDemo(originPattern).catch((err) => {
+      console.warn('[UX Feedback] Could not register approved demo site:', err.message);
+    });
+  }
+});
+
+async function applyMode(tabId, mode) {
+  try {
+    const site = await getDemoSite(tabId);
+    if (!site?.enabled) throw new Error('Feedback is unavailable on this tab.');
+    let reply;
+    try {
+      reply = await chrome.tabs.sendMessage(tabId, { type: 'SET_MODE', mode });
+    } catch {
+      // Registration applies on future navigations. A page already open
+      // when the extension was installed still needs both UI files.
+      await injectContent(tabId);
+      reply = await chrome.tabs.sendMessage(tabId, { type: 'SET_MODE', mode });
+    }
+    return reply;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn('[UX Feedback] Could not set mode on tab', tabId, detail);
+    return { injected: false, error: detail };
+  }
+}
+
+async function toggleMode(tabId) {
+  const mode = await readMode(tabId);
+  return applyMode(tabId, !mode);
 }
 
 /**
@@ -68,26 +187,18 @@ async function downloadExport(payload, filename) {
   }
 }
 
-// Toolbar icon: flip the remembered state for that tab.
-chrome.action.onClicked.addListener(async (tab) => {
-  const tabId = tabIdOf(tab);
-  const next = !tabModes.get(tabId);
-  await applyMode(tabId, next);
+chrome.action.onClicked.addListener((tab) => {
+  void toggleMode(tabIdOf(tab));
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  tabModes.delete(tabId);
-});
-
-// The popup and the page talk to the worker so both observe one mode value.
+// The popup and the page talk to the worker so both observe the live mode.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message.type) {
     case 'REQUEST_TOGGLE': {
       // The popup has no sender.tab, so it passes tabId explicitly; a content
       // script sends without one and is identified by its own sender.
       const id = message.tabId !== undefined ? message.tabId : tabIdOf(sender.tab);
-      const next = !tabModes.get(id);
-      applyMode(id, next).then(sendResponse);
+      toggleMode(id).then(sendResponse);
       return true; // async response
     }
     case 'REQUEST_SET_MODE': {
@@ -97,9 +208,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     case 'GET_TAB_MODE': {
       const id = message.tabId !== undefined ? message.tabId : tabIdOf(sender.tab);
-      sendResponse({ mode: !!tabModes.get(id) });
-      return false;
+      readMode(id).then((mode) => sendResponse({ mode }));
+      return true;
     }
+    case 'GET_DEMO_SITE':
+      getDemoSite(message.tabId).then(
+        (site) => sendResponse({ site }),
+        (err) => sendResponse({ error: err.message }),
+      );
+      return true;
+    case 'ENABLE_DEMO_SITE':
+      enableDemoSite(message.tabId, message.originPattern).then(
+        () => sendResponse({ success: true }),
+        (err) => sendResponse({ error: err.message }),
+      );
+      return true;
+    case 'MUTATE_COMMENTS':
+      mutateComments(message, sender).then(sendResponse);
+      return true;
     case 'DOWNLOAD_EXPORT': {
       // Run in the service worker so the download is started from a proper
       // extension context rather than a content script's isolated world.
@@ -107,12 +233,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true; // async response
     }
     case 'MODE_STATE':
-      // The page is the authority for its own tab; record what it reports.
-      if (sender && sender.tab) tabModes.set(sender.tab.id, !!message.mode);
       sendResponse({ received: true });
       return false;
     default:
-      sendResponse({ received: true });
       return false;
   }
 });
